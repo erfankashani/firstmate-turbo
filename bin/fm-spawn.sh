@@ -541,6 +541,7 @@
 #   Launch templates live in launch_template() below; placeholders replaced before launch:
 #     __BRIEF__    absolute path to data/<task-id>/brief.md
 #     __CLAUDEPERMFLAG__ the claude permission flag selected by config/claude-permission-mode
+#     __CLAUDELEAN__ the lean-launch flags, empty without config/claude-lean
 #     __CLAUDEADDDIRS__ quoted --add-dir flags granting exactly this task's
 #                  Firstmate channel directories (claude_add_dirs_flag below;
 #                  supplies its own trailing space, empty never used)
@@ -825,6 +826,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-config-inherit-lib.sh"
 # shellcheck source=bin/fm-exclude-tools-lib.sh
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
+# shellcheck source=bin/fm-claude-lean-lib.sh
+. "$SCRIPT_DIR/fm-claude-lean-lib.sh"
 if ! LAUNCH_ENV_ENABLED=$(fm_config_source_present "$CONFIG/launch-env-allowlist"); then
   exit 1
 fi
@@ -939,6 +942,9 @@ if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
   esac
 fi
 if ! KEEP_AI_TRAILERS=$(fm_config_source_present "$CONFIG/keep-ai-trailers"); then
+  exit 1
+fi
+if ! CLAUDE_LEAN=$(fm_config_source_present "$CONFIG/claude-lean"); then
   exit 1
 fi
 # Set by the forge agreement below for a forge=external ship.
@@ -2927,6 +2933,9 @@ launch_template() {
   # __CLAUDEPERMFLAG__ is the permission flag config/claude-permission-mode
   # selects (header above): --dangerously-skip-permissions by default, or
   # --permission-mode auto when configured.
+  # __CLAUDELEAN__ is empty unless config/claude-lean is present, when it is
+  # bin/fm-claude-lean-lib.sh's flags and __CLAUDESETTINGS__ becomes the merged
+  # state/<id>.claude-settings.json.
   # __CLAUDEADDDIRS__ is the task-channel directory grant
   # claude_add_dirs_flag below builds: Claude path-checks Read/Glob/Grep (and
   # an Edit's mandatory prior Read) against cwd plus --add-dir, and since
@@ -2941,7 +2950,7 @@ launch_template() {
   # project and fetched content. A persistent secondmate receives its own
   # supervisor contract instead, so this task-worker statement does not apply.
   claude)
-    printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDEPERMFLAG__ __CLAUDEADDDIRS__--settings __CLAUDESETTINGS__ '
+    printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDEPERMFLAG__ __CLAUDEADDDIRS____CLAUDELEAN__--settings __CLAUDESETTINGS__ '
     if [ "$kind" != secondmate ]; then
       printf '%s' '__CLAUDEEXCLUDE__'
       printf '%s' "--append-system-prompt '$(spawn_claude_task_channel_statement)' "
@@ -3576,6 +3585,10 @@ if [ "$BACKEND" = t3code ]; then
     codex_posture_setting="config/codex-approval-mode=$CODEX_APPROVAL_MODE"
     [ "$CODEX_PERMISSION_MODE" != restricted ] || codex_posture_setting="config/codex-permission-mode=restricted"
     echo "error: backend=t3code runs codex at T3's full-access runtime mode and cannot honor $codex_posture_setting; remove that file or choose another backend" >&2
+    exit 1
+  fi
+  if [ "$CLAUDE_LEAN" = 1 ]; then
+    echo "error: backend=t3code cannot apply config/claude-lean because T3 owns the provider command; remove that file or choose another backend" >&2
     exit 1
   fi
   if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
@@ -4345,6 +4358,9 @@ fi
   echo "error: task $ID has no brief at inaccessible data path $BRIEF" >&2
   exit 1
 }
+if [ "$KIND" != secondmate ]; then
+  fm_claude_lean_gate "$PROJ_ABS" "$CLAUDE_LEAN" || exit 1
+fi
 if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   HERDR_LIFECYCLE_BRIEF_GUARD=$(fm_config_source_present "$CONFIG/herdr-lifecycle-spawn-guard") || exit 1
   if [ "$HERDR_LIFECYCLE_BRIEF_GUARD" = 1 ]; then
@@ -7589,9 +7605,24 @@ LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
 CLAUDE_EXCLUDE=
 [ -z "$EXCLUDE_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$EXCLUDE_TOOLS") "
 LAUNCH=${LAUNCH//__CLAUDEEXCLUDE__/$CLAUDE_EXCLUDE}
+CLAUDE_LEAN_FLAGS=
 case "$LAUNCH" in
 *__CLAUDESETTINGS__*)
-  if [ "$KIND" = secondmate ]; then
+  if [ "$CLAUDE_LEAN" = 1 ]; then
+    claude_config_dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+    claude_settings_file="$STATE_REAL/$ID.claude-settings.json"
+    if [ "$KIND" = secondmate ]; then
+      claude_settings=$(cat "$claude_settings_file") || exit 1
+    else
+      claude_settings="{\"feedbackDrafts\":\"off\"__CLAUDEATTRIBUTION__}"
+      [ "$KEEP_AI_TRAILERS" = 1 ] &&
+        claude_settings=${claude_settings//__CLAUDEATTRIBUTION__/} ||
+        claude_settings=${claude_settings//__CLAUDEATTRIBUTION__/,'"attribution":{"commit":"","pr":"","sessionUrl":false}'}
+    fi
+    fm_claude_lean_settings "$claude_config_dir" "$claude_settings" "$claude_settings_file" || exit 1
+    CLAUDE_LEAN_FLAGS=$(fm_claude_lean_flags "$claude_config_dir" "$STATE_REAL") || exit 1
+    LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$claude_settings_file")}
+  elif [ "$KIND" = secondmate ]; then
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
   else
     claude_settings="'{\"feedbackDrafts\":\"off\"__CLAUDEATTRIBUTION__}'"
@@ -7599,6 +7630,7 @@ case "$LAUNCH" in
   fi
   ;;
 esac
+LAUNCH=${LAUNCH//__CLAUDELEAN__/$CLAUDE_LEAN_FLAGS}
 LAUNCH=${LAUNCH//__CODEXAPPROVALFLAG__/$CODEX_APPROVAL_FLAG}
 if [ "$KEEP_AI_TRAILERS" = 1 ]; then
   LAUNCH=${LAUNCH//__CLAUDEATTRIBUTION__/}
@@ -7873,6 +7905,11 @@ fi
 # launch and the launch-env-allowlist `env -i` wrapper.
 LAUNCH="export FM_TASK_INBOX=$(shell_quote "$STATE_REAL/$ID.inbox"); $LAUNCH"
 LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
+# A lean home's gated projects push to its lean pipeline home, so every worker
+# harness has to drive that one.
+if [ "$CLAUDE_LEAN" = 1 ] && [ "$KIND" != secondmate ]; then
+  LAUNCH="export NM_HOME=$(shell_quote "$(fm_claude_lean_nm_home)"); $LAUNCH"
+fi
 # When the live-harness gate has exported DISABLE_AUTOUPDATER into this spawn's
 # own environment, carry it into the launch command text so Claude Code's
 # auto-updater cannot rewrite the shared binary during a live run. Embedding the

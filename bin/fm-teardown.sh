@@ -403,6 +403,7 @@ for _teardown_source in \
   fm-tmux-lib.sh \
   fm-composer-lib.sh \
   fm-cursor-lib.sh \
+  fm-claude-lean-lib.sh \
   fm-nm-run-lib.sh \
   fm-dod-lib.sh \
   fm-wake-lib.sh \

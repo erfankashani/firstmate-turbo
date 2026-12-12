@@ -21,6 +21,8 @@
 # form preserves stdout, stderr, and exit status; the checked form discards
 # stderr, while fm_nm_run keeps the fail-open query contract for read-only callers.
 # The no-mistakes forms route host reads through the opt-in home resolver below.
+# shellcheck source=bin/fm-claude-lean-lib.sh
+. "$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd "${d:-/}" && pwd)/fm-claude-lean-lib.sh"
 fm_nm_bounded() {  # <dir> <timeout_secs> <command> <args...>
   local dir=$1 timeout_secs=$2 have_timeout=none
   shift 2
@@ -51,10 +53,16 @@ fm_nm_bounded() {  # <dir> <timeout_secs> <command> <args...>
 # With no config file, a config file naming no absolute executable, or a
 # resolver that fails, times out, or prints anything else, nothing is resolved
 # and every read uses the ambient home exactly as without the hook.
+# A worktree whose gate is in the lean pipeline home (config/claude-lean,
+# bin/fm-claude-lean-lib.sh) resolves to that home first, with no resolver.
 # Prints the resolved home, or nothing. Never starts a daemon.
 fm_nm_home_resolver_home() {  # <worktree>
   local wt=$1 cfg cmd out
   [ -z "${NM_HOME:-}" ] || return 0
+  out=$(fm_claude_lean_nm_home)
+  case "$(git -C "$wt" remote get-url no-mistakes 2>/dev/null)" in
+    "$out/repos/"*) printf '%s\n' "$out"; return 0 ;;
+  esac
   cfg=${FM_CONFIG_OVERRIDE:-${FM_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/config}/nm-home-resolver
   [ -f "$cfg" ] || return 0
   IFS= read -r cmd < "$cfg" || [ -n "$cmd" ] || return 0

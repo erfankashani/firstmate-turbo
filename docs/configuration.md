@@ -9,7 +9,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [lean Claude launches](#lean-claude-launches-configclaude-lean), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
@@ -1694,6 +1694,42 @@ Both approval-mode files follow the primary-authoritative [`secondmate-provision
 T3 Code owns its provider command and always uses `full-access`, so `backend=t3code` accepts the default `bypass` posture and refuses `auto` before mutation; [`t3code-backend.md`](t3code-backend.md#active-limits) owns that backend limit.
 
 The [Claude adapter reference](../.agents/skills/harness-adapters/references/harness/claude.md) records the permission-mode observations and the distinct startup dialogs.
+
+## Lean Claude launches (config/claude-lean)
+
+The optional local, gitignored `config/claude-lean` presence flag opts this home into starting Claude with less loaded into every session.
+With the file absent, launch commands are unchanged.
+
+Start the main session with `bin/fm-claude-lean.sh [claude args...]`, which is plain `claude` when the flag is absent.
+`bin/fm-spawn.sh` applies the same shape to every Claude crewmate, scout, secondmate, and relaunch.
+
+### What a lean session loads
+
+[`bin/fm-claude-lean-lib.sh`](../bin/fm-claude-lean-lib.sh) owns the exact flags and the two skill lists.
+
+- No MCP servers, including claude.ai connectors and the built-in Chrome one (`--strict-mcp-config --no-chrome`).
+- No user setting source (`--setting-sources project,local`), so no user hooks, plugins, subagents, or skills; project hooks and project skills still load.
+- Handed back: the user's other settings (such as `effortLevel`, `env`, and `permissions`), their `CLAUDE.md` with any `@` imports left unexpanded, and the few user skills Firstmate uses.
+- Built-in skills Firstmate does not use are switched off.
+- The built-in `Artifact` tool is denied: with MCP servers off, Claude would otherwise load its full schema at startup.
+
+Of the user's hooks only Herdr's `SessionStart` session reporter is kept, because a Herdr relaunch resumes the session it reported.
+Every other user hook is dropped, including the session context that tools such as `gh-axi` install; pipeline agents on a `disable_project_settings` repository still run them.
+The supervision host's headless engine already runs Claude in safe mode and is unaffected.
+
+### Pipeline runs
+
+The flag also moves this home's pipeline runs into a separate no-mistakes home, `~/.firstmate-lean/no-mistakes`, shared by every lean home on the machine.
+Each spawn regenerates that home's `config.yaml` from the shared one plus a lean `claude` launcher, so the shared `~/.no-mistakes` is never edited.
+A spawn refuses when the shared config already sets `agent_path_override`.
+For a repository with `disable_project_settings: true`, pipeline agents keep no-mistakes' own setting source, so the launcher switches plugins, user skills, and the unused built-in skills off through `--settings` instead.
+
+Spawning into an already initialized project moves its `no-mistakes` remote into that home and runs `no-mistakes init` there, and every ship and scout gets the matching `NM_HOME`.
+Removing the flag moves the remote back on the next spawn into that project, so change it with no task in flight.
+The first such spawn starts a second no-mistakes daemon; `NM_HOME=~/.firstmate-lean/no-mistakes no-mistakes daemon uninstall` removes it.
+
+T3 Code owns its provider command, so `backend=t3code` refuses the flag.
+The flag is inherited by secondmate homes.
 
 ## Codex permission mode (config/codex-permission-mode)
 
