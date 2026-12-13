@@ -2,7 +2,7 @@
 # Read side of the warm window (bin/fm-warm.sh owns the record and lifecycle).
 # Requires fm_meta_get (bin/fm-backend.sh).
 
-# Prints the phase of state/<id>.warm: window, noting, ended, or failed.
+# Prints the phase of state/<id>.warm: noting, ended, or failed.
 # A record from an earlier session (any relaunch mints a new spawn_gen) reads
 # as no record.
 fm_warm_phase() {  # <state-dir> <task-id>

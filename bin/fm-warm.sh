@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# fm-warm.sh - opt-in warm window for ship and scout workers: a finished worker
-# stays up for a while and then has its session ended with a handoff note, and a
-# follow-up starts a fresh session from that note instead of re-reading the old
-# one.
+# fm-warm.sh - opt-in warm window for ship and scout workers: a worker stays up
+# for follow-ups, and only a large one about to lose its prompt cache or run into
+# a usage limit writes a handoff note and has its session ended. A later
+# follow-up then starts a fresh session from that note instead of re-reading the
+# old one.
 #
 # Usage:
 #   fm-warm.sh tick                run by bin/fm-watch.sh, detached, every poll
@@ -11,44 +12,36 @@
 #
 # docs/configuration.md "Warm window" owns config/warm-window and its settings.
 #
+# THE RULE. A Claude worker is asked for its note only when the last request in
+# its transcript holds more than note_context_tokens, its prompt cache is still
+# warm (under FM_WARM_CACHE_TTL, 3600, since that request), and either
+#   - cache_minutes have passed since that request while it is idle and its
+#     newest status is done, needs-decision, blocked, or failed (a working or
+#     paused one is left alone: ending it could kill a job it waits on), or
+#   - a five_hour or seven_day usage window reached quota_percent (any status).
+# Every other session stays up untouched, however long it sits. Nothing is ever
+# ended without a note the worker wrote, and no cold session is woken.
+#
 # state/<id>.warm (key=value, bound to the task's spawn_gen) holds the phase:
-#   window  the newest status is done:. Any activity (a status line, a steering
-#           message, a busy agent) restarts the window. At expiry, an idle
-#           worker whose bin/fm-crew-state.sh reads done, blocked, or failed is
-#           ended with a note firstmate writes, without asking the worker.
-#   noting  a stop is under way. A worker that was asked, through a
-#           fire-and-forget inbox record, has until FM_WARM_NOTE_SECS (300) to
-#           write data/<id>/handoff.md; otherwise firstmate writes it. The
-#           session is ended with bin/fm-control.sh exit once the agent is idle.
-#           The endpoint, local copy, brief, and task record stay. A new steer
-#           cancels the stop unless the usage threshold caused it.
+#   noting  the worker was asked, through a fire-and-forget inbox record, to
+#           write data/<id>/handoff.md, fresh each time and cut at note_words.
+#           Once it exists and the agent is idle, the session is ended with
+#           bin/fm-control.sh exit. The endpoint, local copy, brief, and task
+#           record stay. A new steer cancels the stop. No note within
+#           FM_WARM_NOTE_SECS (300) leaves the session up.
 #   ended   no session. resume relaunches through bin/fm-control.sh relaunch
 #           (or bin/fm-park.sh resume for a lane parked on review).
-#   failed  the stop could not be proven; left alone until new activity.
-#
-# WHO WRITES THE NOTE. Asking the worker costs a read of its whole conversation,
-# so it happens only when the last request in its Claude transcript holds more
-# than note_context_tokens, the prompt cache is still warm (FM_WARM_CACHE_TTL,
-# 3600), and either usage crossed quota_percent or cache_minutes have passed
-# since that request. The cache trigger covers an idle worker waiting on
-# firstmate (needs-decision, blocked, or failed); a working or paused one is left
-# alone, because ending it could kill a job it waits on. Every other stop uses
-# firstmate's note. Past the cache lifetime a waiting worker over the threshold
-# is ended with that note, so no steer re-reads a cold conversation.
-# handoff.md is rewritten for each stop and cut at note_words.
+#   failed  no note, or the stop could not be proven; left alone until new
+#           activity.
 #
 # Quota: every FM_WARM_QUOTA_SECS (60), quota-axi is read once per account that
-# has a live Claude worker. A five_hour or seven_day window crossing
-# quota_percent ends every such worker, busy or not. It triggers once per
-# crossing, so a worker started or resumed afterwards is left running.
-# Unreadable quota blocks nothing and is recorded in
+# has a worker the rule could apply to. Each such worker is asked at most once
+# per crossing. Unreadable quota blocks nothing and is recorded in
 # state/.warm-quota-unavailable. A wake reports the stop, and another reports
 # the reset when stopped work was unfinished.
 #
 # Only backends that can prove a stop and launch a replacement take part (tmux,
-# herdr, rex), and a worker whose harness never reports idle is left running.
-# FM_WARM_WINDOW_SECS and FM_WARM_CACHE_SECS override window_minutes and
-# cache_minutes, for tests and lab runs.
+# herdr, rex). FM_WARM_CACHE_SECS overrides cache_minutes, for tests and lab runs.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -86,7 +79,6 @@ setting() {  # <key> <default>
   case "$v" in ''|*[!0-9]*) v=$2 ;; esac
   printf '%s' "$v"
 }
-WINDOW_SECS=${FM_WARM_WINDOW_SECS:-$(( $(setting window_minutes 10) * 60 ))}
 QUOTA_PERCENT=$(setting quota_percent 80)
 NOTE_TOKENS=$(setting note_context_tokens 80000)
 NOTE_WORDS=$(setting note_words 1500)
@@ -146,20 +138,11 @@ pending() {  # <id>: an unhandled steer
   find "$(fm_task_inbox_dir "$STATE" "$1")" -maxdepth 1 -name '*.msg' 2>/dev/null | grep -q .
 }
 next_seq() { fm_task_inbox_next_seq "$(fm_task_inbox_dir "$STATE" "$1")"; }
-# Any steer written after the stop began, handled or not, is new work.
+# Any steer written after the request, handled or not, is new work.
 new_steer() {  # <id>
   local seq
   seq=$(rec_get "$1" seq)
   [ "$((10#$(next_seq "$1")))" -gt "$((10#${seq:-0}))" ]
-}
-# The worker reported done, so only a run that is still going or waiting holds the
-# session. "blocked" here is firstmate's own verdict on that report, such as a
-# local-only follow-up commit awaiting a new approval record.
-finished() {  # <id>
-  case "$("$SCRIPT_DIR/fm-crew-state.sh" "$1" 2>/dev/null | head -1)" in
-    'state: done '*|'state: blocked '*|'state: failed '*) return 0 ;;
-  esac
-  return 1
 }
 activity() {  # <id>: changes whenever the status log or steering inbox grows
   printf '%s/%s' "$(wc -c < "$STATE/$1.status" 2>/dev/null | tr -d ' ')" "$(next_seq "$1")"
@@ -187,18 +170,19 @@ context() {  # <id>
   at=$(tail -n 400 "$file" 2>/dev/null | jq -R -r 'fromjson? | select(.type == "assistant" and .message.usage != null)
     | .timestamp | sub("\\.[0-9]+"; "") | fromdate' 2>/dev/null | tail -n 1)
   if [ -z "$CTX_TOKENS" ] || [ -z "$at" ]; then
-    say_once .warm-context-unavailable "task=$1" \
-      "the context size of $1 cannot be read, so it is stopped without asking it for a note"
+    # A worker that has not reported may simply have no transcript yet.
+    [ ! -s "$STATE/$1.status" ] || say_once .warm-context-unavailable "task=$1" \
+      "the context size of $1 cannot be read, so the warm window leaves it up"
     return 1
   fi
   CTX_AGE=$(( $(date +%s) - at ))
 }
-# Is asking this worker for a note worth a read of its conversation?
+# Over the threshold with a cache still warm: the only session ever asked.
 worth_note() {  # <id>
   context "$1" && [ "$CTX_TOKENS" -gt "$NOTE_TOKENS" ] && [ "$CTX_AGE" -lt "$CACHE_TTL" ]
 }
 
-# Each stop gets its own note; the previous one is kept beside it, never appended to.
+# Each note is written fresh; the previous one is kept beside it, never appended to.
 retire_note() {  # <id>
   mkdir -p "$DATA/$1" || return 1
   [ ! -f "$DATA/$1/handoff.md" ] || mv -f -- "$DATA/$1/handoff.md" "$DATA/$1/handoff.prev.md"
@@ -214,7 +198,7 @@ request() {  # <id> <cache|quota> [<reset-epoch>]
   local id=$1 reason=$2 resets=${3:-} note rec msg
   note="$DATA/$id/handoff.md"
   retire_note "$id" || return 1
-  msg="Write your handoff note to $note now, then end your turn. Keep only what the next worker needs, under $NOTE_WORDS words: what was done, branch and latest commit, uncommitted changes, open questions or what is left, and how to verify. Do not start or continue other work and do not append a status line. Your session ends once the note is written, and any follow-up goes to a fresh worker that reads only your brief and this note."
+  msg="Stow your work now: write your handoff note to $note, then end your turn. Sweep this session for what the brief and the branch do not already show, and keep only what the next worker needs, under $NOTE_WORDS words: where the work stands, branch and latest commit, uncommitted changes, decisions made and why, what is left or open, and how to verify. Do not start or continue other work and do not append a status line. Your session ends once the note is written, and any follow-up goes to a fresh worker that reads only your brief, this note, and the branch."
   [ "$reason" != quota ] || msg="Claude usage is near its limit. $msg"
   rec=$(fm_task_inbox_write "$STATE" "$id" "$msg" fire-and-forget) || return 1
   rec_write "$id" phase=noting "reason=$reason" "asked=$(date +%s)" "req=${rec##*/}" "seq=$(next_seq "$id")" "resets=$resets" || return 1
@@ -223,40 +207,27 @@ request() {  # <id> <cache|quota> [<reset-epoch>]
     || fm_task_inbox_mark_retry "$STATE" "$id" "$rec" || true
 }
 
-# A stop that asks the worker nothing: firstmate writes the note.
-stop() {  # <id> <window|cache|quota> [<reset-epoch>]
-  retire_note "$1" || return 1
-  rec_write "$1" phase=noting "reason=$2" "asked=$(date +%s)" req= "seq=$(next_seq "$1")" "resets=${3:-}"
-}
-
-fallback_note() {  # <id>
-  local wt
-  wt=$(meta_get "$1" worktree)
-  printf '# Handoff for %s (written by firstmate from git and status)\n\n' "$1"
-  printf 'Branch: %s\nRecent commits:\n' "$(git -C "$wt" branch --show-current 2>/dev/null)"
-  git -C "$wt" log --oneline -8 2>/dev/null
-  printf 'Uncommitted changes:\n'
-  git -C "$wt" status --short 2>/dev/null | head -20
-  printf '\nLast status reports:\n'
-  tail -5 "$STATE/$1.status" 2>/dev/null
+# A request nobody should act on any more.
+withdraw() {  # <id>
+  local dir req
+  dir=$(fm_task_inbox_dir "$STATE" "$1")
+  req=$(rec_get "$1" req)
+  [ -z "$req" ] || [ ! -f "$dir/$req" ] || mv -f -- "$dir/$req" "$dir/handled/"
 }
 
 end_session() {  # <id>
-  local id=$1 req lock dir note out mid=1
-  req=$(rec_get "$id" req)
-  dir=$(fm_task_inbox_dir "$STATE" "$id")
-  note="$DATA/$id/handoff.md"
+  local id=$1 lock out mid=1
   # fm-send takes this lock before writing, so no steer can land mid-stop.
   lock=$(fm_task_inbox_delivery_lock_path "$STATE" "$id")
   fm_task_inbox_lock_acquire "$lock" || return 0
-  if [ "$(rec_get "$id" reason)" != quota ] && new_steer "$id"; then
+  if new_steer "$id"; then
+    withdraw "$id"
     rec_drop "$id"
     fm_lock_release "$lock"
     return 0
   fi
-  [ -s "$note" ] || fallback_note "$id" > "$note"
-  cap_note "$note"
-  [ -z "$req" ] || [ ! -f "$dir/$req" ] || mv -f -- "$dir/$req" "$dir/handled/"
+  cap_note "$DATA/$id/handoff.md"
+  withdraw "$id"
   [ "$(last_verb "$id")" != 'done' ] || mid=0
   if out=$(fm_run_timed 180 "$SCRIPT_DIR/fm-control.sh" "$id" exit 2>&1); then
     rec_write "$id" phase=ended "reason=$(rec_get "$id" reason)" "resets=$(rec_get "$id" resets)" "mid=$mid"
@@ -267,58 +238,52 @@ end_session() {  # <id>
   fm_lock_release "$lock"
 }
 
-# An idle worker waiting on firstmate gets its note while its cache is warm.
-waiting_check() {  # <id>
+# A large idle worker waiting on firstmate is asked before its cache expires.
+cache_check() {  # <id>
   local id=$1
-  case "$(last_verb "$id")" in needs-decision|blocked|failed) ;; *) return 0 ;; esac
-  if pending "$id" || ! agent_alive "$id" || ! agent_idle "$id"; then return 0; fi
+  case "$(last_verb "$id")" in 'done'|needs-decision|blocked|failed) ;; *) return 0 ;; esac
   context "$id" || return 0
   [ "$CTX_TOKENS" -gt "$NOTE_TOKENS" ] && [ "$CTX_AGE" -ge "$CACHE_SECS" ] || return 0
-  case "$("$SCRIPT_DIR/fm-crew-state.sh" "$id" 2>/dev/null | head -1)" in 'state: working '*) return 0 ;; esac
-  if [ "$CTX_AGE" -lt "$CACHE_TTL" ]; then
-    request "$id" cache
-  else
-    stop "$id" cache && end_session "$id"
+  if [ "$CTX_AGE" -ge "$CACHE_TTL" ]; then
+    ! agent_alive "$id" || say_once .warm-cold "task=$id gen=$(meta_get "$id" spawn_gen)" \
+      "$id is over the context threshold and its cache has already expired; it is left up, and a follow-up will re-read it"
+    return 0
   fi
+  if pending "$id" || ! agent_alive "$id" || ! agent_idle "$id"; then return 0; fi
+  case "$("$SCRIPT_DIR/fm-crew-state.sh" "$id" 2>/dev/null | head -1)" in 'state: working '*) return 0 ;; esac
+  request "$id" cache
 }
 
 step() {  # <id>
-  local id=$1 phase now sig resets
+  local id=$1 phase now resets reason
   phase=$(fm_warm_phase "$STATE" "$id")
   [ -n "$phase" ] || rec_drop "$id"
   eligible "$id" || return 0
   now=$(date +%s)
   case "$phase" in
-    '')
-      if [ "$(last_verb "$id")" = 'done' ]; then
-        rec_write "$id" phase=window "since=$now" "sig=$(activity "$id")"
-      else
-        waiting_check "$id"
-      fi
-      ;;
-    window)
-      [ "$(last_verb "$id")" = 'done' ] || { rec_drop "$id"; return 0; }
-      sig=$(activity "$id")
-      if [ "$sig" != "$(rec_get "$id" sig)" ] || agent_busy "$id"; then
-        rec_write "$id" phase=window "since=$now" "sig=$sig"
-      elif [ $(( now - $(rec_get "$id" since) )) -ge "$WINDOW_SECS" ]; then
-        if ! pending "$id" && agent_alive "$id" && agent_idle "$id" \
-          && finished "$id"; then
-          stop "$id" window && end_session "$id"
-        else
-          rec_write "$id" phase=window "since=$now" "sig=$sig"
-        fi
-      fi
-      ;;
+    '') cache_check "$id" ;;
     noting)
-      if [ "$(rec_get "$id" reason)" != quota ] && new_steer "$id"; then
+      reason=$(rec_get "$id" reason)
+      if new_steer "$id"; then
+        withdraw "$id"
         rec_drop "$id"
-      elif ! agent_alive "$id" \
-        || { { [ -z "$(rec_get "$id" req)" ] || [ -s "$DATA/$id/handoff.md" ]; } && agent_idle "$id"; }; then
+      elif [ -s "$DATA/$id/handoff.md" ] && { ! agent_alive "$id" || agent_idle "$id"; }; then
         end_session "$id"
+      elif ! agent_alive "$id"; then
+        withdraw "$id"
+        rec_drop "$id"
       elif [ $(( now - $(rec_get "$id" asked) )) -ge "$NOTE_SECS" ]; then
-        # A worker busy past the deadline of a cache request has new work.
-        if [ "$(rec_get "$id" reason)" != quota ] && agent_busy "$id"; then rec_drop "$id"; else end_session "$id"; fi
+        # A worker still busy after a cache request has new work of its own.
+        if [ "$reason" = cache ] && agent_busy "$id"; then
+          withdraw "$id"
+          rec_drop "$id"
+        elif [ -s "$DATA/$id/handoff.md" ]; then
+          end_session "$id"
+        else
+          withdraw "$id"
+          rec_write "$id" phase=failed "sig=$(activity "$id")"
+          report "$id wrote no handoff note in time; its session is left up"
+        fi
       fi
       ;;
     ended)
@@ -370,7 +335,7 @@ quota_read() {  # <account>
 }
 
 quota_check() {
-  local now over meta id account accounts='' live='' rows win used resets hit hit_resets asked
+  local now over meta id account accounts='' live='' rows win used resets hit hits asked fresh key a item
   now=$(date +%s)
   over="$STATE/.warm-quota-over"
   [ $(( now - $(cat "$STATE/.warm-quota-checked" 2>/dev/null || echo 0) )) -ge "$QUOTA_SECS" ] || return 0
@@ -378,8 +343,8 @@ quota_check() {
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
     id=${meta##*/}; id=${id%.meta}
-    if [ "$(meta_get "$id" harness)" != claude ] || ! eligible "$id" \
-      || [ "$(fm_warm_phase "$STATE" "$id")" = ended ] || ! agent_alive "$id"; then
+    if [ "$(meta_get "$id" harness)" != claude ] || [ -n "$(fm_warm_phase "$STATE" "$id")" ] \
+      || ! eligible "$id" || ! worth_note "$id" || ! agent_alive "$id"; then
       continue
     fi
     account=$(meta_get "$id" account)
@@ -390,30 +355,33 @@ quota_check() {
   touch "$over"
   while IFS='|' read -r account _ <&3; do
     rows=$(quota_read "$account") || continue
-    hit='' hit_resets=0
+    hit='' hits=''
     while read -r win used resets; do
-      # An entry means this crossing already fired; it lapses below the
-      # threshold or at the window's reset.
       if [ "$used" -lt "$QUOTA_PERCENT" ]; then
-        awk -v k="$account|$win" '$1 != k' "$over" > "$over.tmp" && mv -f "$over.tmp" "$over"
-      elif ! awk -v k="$account|$win" -v now="$now" '$1 == k && $2 > now { f = 1 } END { exit !f }' "$over"; then
-        printf '%s %s\n' "$account|$win" "$resets" >> "$over"
+        awk -F '\t' -v k="$account|$win|" 'index($1, k) != 1' "$over" > "$over.tmp" && mv -f "$over.tmp" "$over"
+      else
         hit="$hit $win at $used%"
-        [ "$resets" -le "$hit_resets" ] || hit_resets=$resets
+        hits="$hits $win:$resets"
       fi
     done <<< "$rows"
     [ -n "$hit" ] || continue
-    [ "$hit_resets" != 9999999999 ] || hit_resets=
     asked=
     while IFS='|' read -r a id <&4; do
       [ -n "$id" ] && [ "$a" = "$account" ] || continue
-      if worth_note "$id"; then
-        request "$id" quota "$hit_resets" && asked="$asked $id"
-      else
-        stop "$id" quota "$hit_resets" && asked="$asked $id"
-      fi
+      # A "crossing" entry lapses below the threshold or at the window's reset.
+      fresh=0 resets=0
+      for item in $hits; do
+        key="$account|${item%:*}|$id"
+        awk -F '\t' -v k="$key" -v now="$now" '$1 == k && $2 > now { f = 1 } END { exit !f }' "$over" && continue
+        printf '%s\t%s\n' "$key" "${item#*:}" >> "$over"
+        fresh=1
+        [ "${item#*:}" -le "$resets" ] || resets=${item#*:}
+      done
+      [ "$fresh" = 1 ] || continue
+      [ "$resets" != 9999999999 ] || resets=
+      request "$id" quota "$resets" && asked="$asked $id"
     done 4<<< "$live"
-    report "Claude usage$hit: stopping$asked with handoff notes; follow up with bin/fm-send.sh after the limit resets"
+    [ -z "$asked" ] || report "Claude usage$hit: asked$asked to write handoff notes and stop; follow up with bin/fm-send.sh after the limit resets"
   done 3<<< "$accounts"
 }
 
@@ -423,11 +391,11 @@ tick() {
   # shellcheck disable=SC2064
   trap "fm_lock_release '$lock'" EXIT
   if [ ! -f "$CONFIG/warm-window" ]; then
-    # Switched off: forget open windows; ended sessions still resume on send.
+    # Switched off: forget stops under way; ended sessions still resume on send.
     for rec in "$STATE"/*.warm; do
       [ -e "$rec" ] || continue
       id=${rec##*/}; id=${id%.warm}
-      [ "$(rec_get "$id" phase)" = ended ] || rec_drop "$id"
+      [ "$(rec_get "$id" phase)" = ended ] || { withdraw "$id"; rec_drop "$id"; }
     done
     return 0
   fi
@@ -460,7 +428,7 @@ resume() {  # <id>
     "$SCRIPT_DIR/fm-park.sh" resume "$id" --trigger "a follow-up arrived; your earlier handoff note is at $note" >&2 || return 1
   else
     drop_old_note "$DATA/$id/brief.md" || return 1
-    out=$("$SCRIPT_DIR/fm-control.sh" "$id" relaunch --note "Your previous session for this task was ended to save tokens. This is its handoff note; rely on it and your brief, and read more only as the follow-up needs. The follow-up is firstmate's direction; it is in your instruction inbox or arrives next.
+    out=$("$SCRIPT_DIR/fm-control.sh" "$id" relaunch --note "Your previous session for this task was ended to save tokens. Below is its handoff note: with your brief and the branch (git log, git status) it says where the work stands. Read more only as the follow-up needs. The follow-up is firstmate's direction; it is in your instruction inbox or arrives next.
 
 $(cat "$note" 2>/dev/null)
 $NOTE_END") || return 1

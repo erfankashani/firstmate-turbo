@@ -1733,27 +1733,26 @@ The flag is inherited by secondmate homes.
 
 ## Warm window (config/warm-window)
 
-The optional local, gitignored `config/warm-window` file opts this home into ending finished worker sessions, so a later follow-up does not re-read a large old conversation.
+The optional local, gitignored `config/warm-window` file opts this home into closing large worker sessions before their context has to be paid for again.
 With the file absent, workers stay up as before.
+
+With it present, a worker still stays up and a follow-up reaches the same session.
+A Claude ship or scout is closed only when its context is over `note_context_tokens`, and either its prompt cache is about to expire or Claude usage is near its limit.
+It first writes its own handoff note to `data/<id>/handoff.md`; its task record, endpoint, and local copy stay.
+The next `bin/fm-send.sh` to that task id starts a fresh session from the brief plus that note, then delivers the text, so word that follow-up as direction for a worker that remembers nothing else.
 
 The file may be empty, or hold these `key=value` lines.
 A number that is not a whole number reads as its default.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `window_minutes` | `10` | How long a ship or scout worker that reported `done:` stays up with no new status line, steer, or busy turn. |
-| `note_context_tokens` | `80000` | A worker is asked to write its own note only when its last request held more than this. |
-| `cache_minutes` | `55` | Idle time after which a worker waiting on firstmate, and over `note_context_tokens`, writes its note before its prompt cache expires. |
-| `quota_percent` | `80` | The used share of Claude's five-hour or weekly window at which every live Claude ship and scout is stopped. |
+| `note_context_tokens` | `80000` | A session at or under this context size is never closed. |
+| `cache_minutes` | `55` | Time since the last request after which an idle worker that reported `done:`, `needs-decision:`, `blocked:`, or `failed:` is closed. |
+| `quota_percent` | `80` | The used share of Claude's five-hour or weekly window at which every live worker over the context threshold is closed. |
 | `note_words` | `1500` | Longest handoff note; the rest is cut. |
 | `quota_axi` | `quota-axi` on `PATH` | Absolute path of `quota-axi`, for a supervisor whose `PATH` lacks it; a read that cannot run is reported once. |
 
-Inside the window, `bin/fm-send.sh` reaches the live session as usual.
-A stopped session leaves `data/<id>/handoff.md`; its task record, endpoint, and local copy stay.
-The note is written by firstmate from git and status at no token cost, except when the worker is over `note_context_tokens` and usage or its cache is running out.
-The next `bin/fm-send.sh` to that task id starts a fresh session from the brief plus that note, then delivers the text, so word that follow-up as direction for a worker that remembers nothing else.
-
-[`bin/fm-warm.sh`](../bin/fm-warm.sh) owns the phases, who writes the note, the quota read, which backends and harnesses take part, and what happens when data cannot be read.
+[`bin/fm-warm.sh`](../bin/fm-warm.sh) owns the full rule, the phases, the quota read, which backends take part, and what happens when a note or data is missing.
 The watcher drives it, so nothing closes while no watcher is running.
 The file is inherited by secondmate homes.
 
