@@ -84,6 +84,10 @@
 # routing a remote "/..." or "$..." through the record changes nothing the
 # parser would have seen); only --key still crosses to the remote endpoint.
 #
+# A task whose session the warm window ended (bin/fm-warm.sh) is relaunched
+# fresh from its handoff note before the text is delivered; --key and an
+# explicit backend target for such a task are refused.
+#
 # Stage-1 compatibility boundary: classification uses the original pre-marker
 # text, but secondmate marking still precedes every typed submission. Therefore
 # a marked parser-native secondmate invocation intentionally reaches the harness
@@ -279,6 +283,8 @@ fi
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
+# shellcheck source=bin/fm-warm-lib.sh
+. "$SCRIPT_DIR/fm-warm-lib.sh"
 
 FM_GUARD_CONTINUE_LINE='This is a supervision warning only; the requested message WILL still be sent.' "$SCRIPT_DIR/fm-guard.sh" || true
 
@@ -512,6 +518,27 @@ if [ -n "$TARGET_META" ]; then
   fi
 fi
 
+# Never type into a session the warm window ended: start a fresh one from its
+# handoff note, then run this same send again against it.
+fm_send_warm_resume() {
+  local id
+  [ -n "$TARGET_META" ] && [ "$TARGET_BACKEND" != remote ] || return 0
+  id=$(fm_send_id_from_meta "$TARGET_META")
+  [ "$(fm_warm_phase "$STATE" "$id")" = ended ] || return 0
+  if [ -z "$TARGET_SELECTOR" ] || [ "${1:-}" = --key ]; then
+    echo "error: nothing sent: the session of task $id was ended by the warm window; send it text by task id to start a fresh one" >&2
+    exit 1
+  fi
+  # The relaunch takes both of these itself.
+  [ -z "${INBOX_DELIVERY_LOCK:-}" ] || fm_lock_release "$INBOX_DELIVERY_LOCK"
+  fm_lease_guard_release
+  "$SCRIPT_DIR/fm-warm.sh" resume "$id" || {
+    echo "error: steer not sent to $id: a fresh session could not be started from its handoff note" >&2
+    exit 1
+  }
+  exec "$SCRIPT_DIR/fm-send.sh" "${FM_SEND_ORIGINAL_ARGS[@]}"
+}
+
 # Collect --resolve-key flags (answerer-closes; see the header contract). They
 # must precede --key or the message text; everything after the last flag is the
 # message exactly as before, so ordinary sends are byte-identical.
@@ -574,6 +601,7 @@ done
 if [ "$TARGET_BACKEND" != remote ]; then
   fm_backend_validate "$TARGET_BACKEND" || exit 1
 fi
+fm_send_warm_resume "${1:-}"
 
 # Classify a from-firstmate -> secondmate request. Only a task selector resolved
 # through this home's meta whose authoritative kind is secondmate is marked: the
@@ -1144,6 +1172,7 @@ else
       echo "error: steer not sent to $INBOX_TASK_ID: its inbox delivery lock could not be acquired" >&2
       exit 1
     fi
+    fm_send_warm_resume
     INBOX_META_LOCK=$(fm_meta_lock_path "$TARGET_META") || {
       fm_lock_release "$INBOX_DELIVERY_LOCK"
       exit 1

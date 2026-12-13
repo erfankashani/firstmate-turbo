@@ -379,6 +379,8 @@ PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
 . "$SCRIPT_DIR/fm-line-cap-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
+# shellcheck source=bin/fm-warm-lib.sh
+. "$SCRIPT_DIR/fm-warm-lib.sh"
 
 # One tasks-axi compatibility verdict per session start. The probe costs three
 # tasks-axi subprocesses and this digest needs the same answer twice - here for
@@ -950,6 +952,8 @@ for meta in "$STATE"/*.meta; do
     elif [ "$endpoint_rc" -eq 124 ] || [ "$endpoint_rc" -ge 128 ]; then
       printf 'endpoint: error (backend=%s window=%s - the endpoint read died or hit its %ss bound; the digest continued past it)\n' \
         "$backend" "$window" "$ENDPOINT_TIMEOUT"
+    elif [ "$(fm_warm_phase "$STATE" "$id")" = ended ]; then
+      printf 'endpoint: ended by the warm window, not a failure (a follow-up through fm-send starts a fresh session)\n'
     else
       printf 'endpoint: dead (backend=%s window=%s)\n' "$backend" "$window"
     fi

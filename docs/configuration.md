@@ -9,7 +9,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [lean Claude launches](#lean-claude-launches-configclaude-lean), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [lean Claude launches](#lean-claude-launches-configclaude-lean), [warm window](#warm-window-configwarm-window), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
@@ -1730,6 +1730,28 @@ The first such spawn starts a second no-mistakes daemon; `NM_HOME=~/.firstmate-l
 
 T3 Code owns its provider command, so `backend=t3code` refuses the flag.
 The flag is inherited by secondmate homes.
+
+## Warm window (config/warm-window)
+
+The optional local, gitignored `config/warm-window` file opts this home into ending finished worker sessions, so a later follow-up does not re-read a large old conversation.
+With the file absent, workers stay up as before.
+
+The file may be empty, or hold these `key=value` lines.
+A value that is not a whole number reads as its default.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `window_minutes` | `10` | How long a ship or scout worker that reported `done:` stays up with no new status line, steer, or busy turn. |
+| `quota_percent` | `80` | The used share of Claude's five-hour or weekly window at which every live Claude ship and scout writes its handoff note and stops. |
+| `quota_axi` | `quota-axi` on `PATH` | Absolute path of `quota-axi`, for a supervisor whose `PATH` lacks it; a read that cannot run is reported once. |
+
+Inside the window, `bin/fm-send.sh` reaches the live session as usual.
+After it, the worker writes `data/<id>/handoff.md` and its session is ended; its task record, endpoint, and local copy stay.
+The next `bin/fm-send.sh` to that task id starts a fresh session from the brief plus that note, then delivers the text.
+
+[`bin/fm-warm.sh`](../bin/fm-warm.sh) owns the phases, the quota read, which backends and harnesses take part, and what happens when a worker writes no note or quota cannot be read.
+The watcher drives it, so nothing closes while no watcher is running.
+The file is inherited by secondmate homes.
 
 ## Codex permission mode (config/codex-permission-mode)
 

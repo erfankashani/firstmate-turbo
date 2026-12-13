@@ -293,6 +293,8 @@ WATCH_HOME_EXISTED=0
 # (inbox_steer_check below).
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
+# shellcheck source=bin/fm-warm-lib.sh
+. "$SCRIPT_DIR/fm-warm-lib.sh"
 # The away-posture record (state/.afk-contract) is the posture in both the
 # attended and the afk session; bin/fm-afk-contract.sh owns its schema and its
 # away-or-quiet reading, which is all this watcher reads (away_record_present
@@ -4149,6 +4151,17 @@ while :; do
   if [ "$(age_of "$STATE/home-summary.json")" -ge "$HOME_SUMMARY_INTERVAL" ]; then
     home_summary_refresh_detached
   fi
+  # Opt-in warm window (bin/fm-warm.sh): detached, so stopping a session never
+  # holds up this loop; its wakes are queued by the tick and only rung here.
+  if [ -e "$CONFIG/warm-window" ] || compgen -G "$STATE/*.warm" >/dev/null; then
+    ( FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
+      nohup "$SCRIPT_DIR/fm-warm.sh" tick </dev/null >/dev/null 2>&1 & )
+  fi
+  if [ -s "$STATE/.warm-report" ]; then
+    reason="check: warm window: $(paste -sd ';' "$STATE/.warm-report")"
+    rm -f "$STATE/.warm-report"
+    wake "$reason"
+  fi
   # Opt-in lane capacity facts: off costs one file test.
   if [ -e "$CONFIG/lane-capacity" ] && [ "$(age_of "$STATE/lane-capacity.json")" -ge 30 ]; then
     lane_capacity_publish_detached
@@ -4529,7 +4542,8 @@ EOF
     # bin/fm-supervise-daemon.sh).
     # shellcheck disable=SC2086  # same space-separated status-path list
     if afk_present || [ "$signal_actionable" -eq 0 ] \
-      || { ! signal_crew_provably_working $files && ! signal_turnend_panes_churned $files; }; then
+      || { ! fm_warm_turnends_only "$STATE" $files \
+        && ! signal_crew_provably_working $files && ! signal_turnend_panes_churned $files; }; then
       while IFS=$(printf '\t') read -r sf sig f; do
         [ -n "$sf" ] || continue
         file_reason="$reason"
@@ -4602,7 +4616,11 @@ EOF
     task=$(window_to_task "$w" "$STATE")
     # Steering-inbox loss detection runs before the secondmate stale
     # exemption below, because a mate's steers land in an inbox too.
-    [ -z "$task" ] || inbox_steer_check "$w" "$task"
+    warm=
+    [ -z "$task" ] || warm=$(fm_warm_phase "$STATE" "$task")
+    [ -z "$task" ] || [ "$warm" = ended ] || inbox_steer_check "$w" "$task"
+    # A session the warm window is closing or closed is quiet by design.
+    case "$warm" in noting|ended) continue ;; esac
     key=$(window_key "$w")
     last=$(status_declared_wait_line "$STATE/$task.status")
     if ! status_is_paused_or_captain_held "$last" && [ -e "$STATE/.paused-$key" ]; then
