@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [lean Claude launches](#lean-claude-launches-configclaude-lean), [warm window](#warm-window-configwarm-window), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), and [Calm preference](#calm-preference-configcalm) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), and [Calm preference](#calm-preference-configcalm), and [scripted checks](#scripted-checks-configscripted-checks) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
@@ -1694,6 +1694,34 @@ Both approval-mode files follow the primary-authoritative [`secondmate-provision
 T3 Code owns its provider command and always uses `full-access`, so `backend=t3code` accepts the default `bypass` posture and refuses `auto` before mutation; [`t3code-backend.md`](t3code-backend.md#active-limits) owns that backend limit.
 
 The [Claude adapter reference](../.agents/skills/harness-adapters/references/harness/claude.md) records the permission-mode observations and the distinct startup dialogs.
+
+## Scripted checks (config/scripted-checks)
+
+The optional local, gitignored `config/scripted-checks` file opts this home into replacing some no-mistakes worker turns with scripts.
+With the file absent, generated instructions are unchanged.
+It changes only ship tasks delivered through no-mistakes, including a promoted scout, and takes effect on instructions generated after it is written.
+The flag is inherited by secondmate homes.
+
+### Monitoring rule
+
+The worker holds the pipeline with one background `no-mistakes axi run --wait 60m` and acts only when it returns: a gate, CI-ready, an outcome, or the bound.
+It passes the same wait to `axi respond` and `axi answer`, reattaches once with no status check when only the bound elapsed, and never polls `axi status`.
+The file may be empty, or hold a `wait=<duration>` line such as `wait=90m` to change the bound; any other value reads as `60m`.
+This replaces the drive text that [`config/wait-no-turns`](#waiting-worker-spends-no-turns-configwait-no-turns) selects.
+
+### Pre-check
+
+Before its first `axi run` the worker runs [`bin/fm-precheck.sh`](../bin/fm-precheck.sh), whose header owns usage, the base check, and the saved result.
+The project declares its fast checks in a tracked `.fm-precheck` file at its repository root: one shell command per line, run in order from the root, with blank lines and `#` comment lines ignored.
+
+```sh
+# .fm-precheck
+make lint
+make typecheck
+make test
+```
+
+Without that file the checks are skipped with a one-line note.
 
 ## Lean Claude launches (config/claude-lean)
 

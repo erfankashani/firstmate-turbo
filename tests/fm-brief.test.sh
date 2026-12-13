@@ -1285,6 +1285,46 @@ test_wait_no_turns_absent_keeps_the_previous_brief() {
   pass "fm-brief: without config/wait-no-turns the brief and drive text stay as they were"
 }
 
+# config/scripted-checks (docs/configuration.md) reaches no-mistakes ship briefs only.
+test_scripted_checks_changes_only_no_mistakes_ship_briefs() {
+  local home kind off on
+  home="$TMP_ROOT/scripted-checks"
+  mkdir -p "$home/data" "$home/config"
+  off="$TMP_ROOT/scripted-off.md"
+
+  for kind in no-mistakes direct-PR local-only scout; do
+    on="$home/data/brief-sc/brief.md"
+    rm -rf "$home/data/brief-sc" "$home/config/scripted-checks"
+    if [ "$kind" = scout ]; then set -- --scout; else set -- --mode "$kind"; fi
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-sc some-proj "$@" >/dev/null 2>&1 \
+      || fail "$kind scaffold without the flag failed"
+    cp "$on" "$off"
+    rm -rf "$home/data/brief-sc"
+    : > "$home/config/scripted-checks"
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-sc some-proj "$@" >/dev/null 2>&1 \
+      || fail "$kind scaffold with the flag failed"
+    if [ "$kind" != no-mistakes ]; then
+      cmp -s "$off" "$on" || fail "$kind brief changed under config/scripted-checks"
+      continue
+    fi
+    assert_no_grep "fm-precheck.sh" "$off" "an absent flag still asked for the pre-check"
+    assert_no_grep "--wait 60m" "$off" "an absent flag still set the long wait"
+    assert_grep "fm-precheck.sh\` in this copy" "$on" "the flag did not ask for the pre-check"
+    assert_grep "no-mistakes axi run --wait 60m" "$on" "the flag did not set the default long wait"
+    assert_grep "Never poll \`no-mistakes axi status\`" "$on" "the flag did not forbid status polling"
+  done
+
+  rm -rf "$home/data/brief-sc"
+  printf 'wait=90m\n' > "$home/config/scripted-checks"
+  : > "$home/config/wait-no-turns"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-sc some-proj --mode no-mistakes --base-branch release/1 >/dev/null 2>&1 \
+    || fail "scaffold with a configured wait failed"
+  assert_grep "no-mistakes axi run --wait 90m" "$on" "the configured wait was not used"
+  assert_grep "fm-precheck.sh --base release/1" "$on" "the pre-check ignored the task's base branch"
+  assert_no_grep "issue the same foreground call again" "$on" "both drive texts were rendered"
+  pass "fm-brief: config/scripted-checks changes no-mistakes ship briefs only"
+}
+
 test_inbox_guidance_explains_marked_body_terminator() {
   local home brief kind id
   home="$TMP_ROOT/inbox-guidance"
@@ -1723,6 +1763,7 @@ test_scout_lavish_line_follows_presentation_floor
 test_inbox_listing_command_is_safe_on_empty_inbox
 test_workers_wait_without_spending_turns
 test_wait_no_turns_absent_keeps_the_previous_brief
+test_scripted_checks_changes_only_no_mistakes_ship_briefs
 test_inbox_guidance_explains_marked_body_terminator
 test_home_brief_include_is_appended_last
 test_base_branch_is_rendered_and_bounded

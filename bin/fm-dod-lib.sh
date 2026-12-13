@@ -431,8 +431,8 @@ EOF
 # Written once; only the two sentences about a green PR depend on the forge,
 # because on gerrit, and under pr=manual (the `no-ci` argument), the ci step is
 # skipped and the drive call never reports a green PR.
-fm_nm_driving_block() {  # <forge|no-ci>
-  local pr_return_line='' pr_reattach_clause=';' drive_block wait_cfg
+fm_nm_driving_block() {  # <forge|no-ci> [<base>]
+  local pr_return_line='' pr_reattach_clause=';' drive_block wait_cfg wait precheck base_q
   if [ "$1" != gerrit ] && [ "$1" != no-ci ]; then
     pr_return_line="Only a drive call's return reports the green PR: \`no-mistakes axi status\` shows progress but never reports \`checks-passed\` while the ci step is still monitoring the PR for merge, so never wait on a status poll for the next gate or outcome.
 "
@@ -441,7 +441,26 @@ fm_nm_driving_block() {  # <forge|no-ci>
   # config/wait-no-turns selects the foreground drive. Absent, the text matches
   # the backgrounded drive a home had before that flag.
   wait_cfg=${CONFIG:-${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}}
-  if [ -e "$wait_cfg/wait-no-turns" ]; then
+  # config/scripted-checks (docs/configuration.md) wins over wait-no-turns.
+  if [ -e "$wait_cfg/scripted-checks" ]; then
+    wait=$(sed -nE 's/^wait=(([0-9]+[hms])+)$/\1/p' "$wait_cfg/scripted-checks" | tail -n 1)
+    wait=${wait:-60m}
+    printf -v precheck '%q' "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-precheck.sh"
+    if [ -n "${2:-}" ]; then
+      printf -v base_q '%q' "$2"
+      precheck="$precheck --base $base_q"
+    fi
+    drive_block="Before your first \`no-mistakes axi run\`, run \`$precheck\` in this copy.
+It confirms the branch contains the current base and runs the project's declared fast checks, skipping a tree that already passed.
+When it fails, do not start the pipeline: fix and commit what it names and run it again, or append \`blocked [at=<epoch>]: {its summary}\` when you cannot.
+
+Drive the run with ONE background \`no-mistakes axi run --wait $wait\` and act only when it returns: at a gate, CI-ready, an outcome, or that bound.
+Pass \`--wait $wait\` on every \`axi respond\` and \`axi answer\` too, backgrounded the same way, because each holds until the next gate.
+Use a background command your harness reports back on when it exits; only where it has none, run the call in the foreground with \`--wait\` just under your command limit.
+Declare that wait using the brief's status-reporting rule before waiting on the drive call.
+Never poll \`no-mistakes axi status\`, \`axi logs\`, or the call's output to watch progress, and start no timer or sleep beside it: for the pipeline this replaces any other waiting advice, in this brief or in the tool's own help.
+${pr_return_line}When a drive call returns without a gate or an outcome - its wait elapsed, or it was killed or timed out - reattach with one \`no-mistakes axi run --wait $wait\`, backgrounded the same way, with no status check first${pr_reattach_clause} if it refuses because no run is active, read the finished outcome from \`no-mistakes axi status\`."
+  elif [ -e "$wait_cfg/wait-no-turns" ]; then
     drive_block="Drive the run with ONE foreground \`no-mistakes axi run\` and let it block.
 It bounds its own hold for you: \`--wait\` (default 8m) exists precisely so a harness with a ten-minute command cap gets a structured return instead of being killed mid-hold.
 Declare that wait using the brief's status-reporting rule before the foreground drive call.
@@ -509,7 +528,7 @@ EOF
 # check holds unchanged. The worker then opens or updates the PR and watches its
 # checks itself. Shaped like the gerrit block: skip flags, the shared driving
 # block, then what to do once the run passes. Callers are fm_dod_block only.
-fm_dod_manual_pr_block() {  # <branch> <forge-cli> <draft-check> <contract-suffix> <nm-base> <pr-base>
+fm_dod_manual_pr_block() {  # <branch> <forge-cli> <draft-check> <contract-suffix> <nm-base> <pr-base> <base>
   local branch=$1 forge_cli=$2 draft_check=$3 suffix=$4 nm_base=$5 pr_base=$6
   cat <<EOF
 # Definition of done
@@ -523,7 +542,7 @@ Firstmate will then instruct you to run /no-mistakes to validate and push.
 That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy.
 ${nm_base}
 EOF
-  fm_nm_driving_block no-ci
+  fm_nm_driving_block no-ci "$7"
   cat <<EOF
 
 When the run's outcome is passed, passed-with-skips, or passed-with-override, write the PR title and body yourself and publish them with \`$forge_cli\`:
@@ -675,7 +694,7 @@ EOF
       if [ "$pr" = manual ]; then
         [ -z "$nm_base" ] || nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto that branch, and open the PR against it with \`--base $base_q\`.
 "
-        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent" "$nm_base" "$pr_base"
+        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent" "$nm_base" "$pr_base" "$base"
         return
       fi
       cat <<EOF
@@ -688,7 +707,7 @@ Firstmate will then instruct you to run /no-mistakes to validate and ship a PR.
 That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy.
 ${nm_base}
 EOF
-      fm_nm_driving_block "$forge"
+      fm_nm_driving_block "$forge" "$base"
       cat <<EOF
 
 After /no-mistakes reports CI green (the CI-ready return point - do not wait for it to keep monitoring in the background until merge), read the PR back from the forge and confirm it is not a draft $draft_check
