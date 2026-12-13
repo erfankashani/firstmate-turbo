@@ -878,6 +878,27 @@ SH
   pass "aggregate exit reflects any script failure"
 }
 
+test_unbound_variable_crash_is_a_failure() {
+  local tmp crash_f rc
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-unbound.XXXXXX")
+  crash_f="$tmp/crash.test.sh"
+  # The subshell crashes for real and the script still exits 0, on any Bash.
+  cat >"$crash_f" <<'SH'
+#!/usr/bin/env bash
+(set -u; : "$fm_never_set")
+exit 0
+SH
+  set +e
+  "$RUNNER" "$crash_f" >"$tmp/out.txt" 2>"$tmp/err.txt"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || { rm -rf "$tmp"; fail "an unbound-variable crash that exits 0 must fail the run"; }
+  grep -q 'FM_TEST_SUMMARY total=1 failed=1' "$tmp/out.txt" \
+    || { rm -rf "$tmp"; fail "the crashed script must be counted as failed"; }
+  rm -rf "$tmp"
+  pass "a script that exits 0 after a set -u crash is reported as failed"
+}
+
 test_gate_skip_accounting() {
   local tmp skip_f out json
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-skip.XXXXXX")
@@ -2013,6 +2034,7 @@ test_family_proofs_run_in_separate_concurrent_phases
 test_empty_selection_emits_summary
 test_timing_markers_and_json
 test_aggregate_exit_behavior
+test_unbound_variable_crash_is_a_failure
 test_gate_skip_accounting
 test_gate_skip_reason_is_recorded
 test_a_run_that_ran_records_no_skip_reason

@@ -104,7 +104,9 @@
 #   against. Inspection modes execute nothing and stay available, and a run with
 #   no FM_TASK_ID set is unchanged.
 #
-# Exit status is non-zero if any selected script exits non-zero, a configured
+# A script that prints Bash's unbound-variable error counts as failed even when
+# it exits 0.
+# Exit status is non-zero if any selected script fails, a configured
 # --fail-on-gate-skip token appears, the measured duration exceeds
 # --max-wall-ms, timing-artifact finalization fails, or a concurrent worker
 # violates its isolation check. Other gate skips (first meaningful line
@@ -2382,6 +2384,12 @@ record_script_result() {
   base=$(basename "$script")
   family=$(family_for_basename "$base")
   expected=$(expected_gate_skip_for_family "$family")
+
+  # Bash 3.2 can exit 0 after a set -u crash when an EXIT trap is set.
+  if [ "$rc" -eq 0 ] && grep -q ': unbound variable$' "$out" 2>/dev/null; then
+    log "unbound-variable crash in $script: counted as failed"
+    rc=1
+  fi
 
   if [ -n "$FAIL_ON_GATE_SKIP" ] && detect_gate_skip_token "$out" "$FAIL_ON_GATE_SKIP"; then
     log "required gate skip token seen in $script: skip: $FAIL_ON_GATE_SKIP"
