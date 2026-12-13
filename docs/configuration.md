@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [lean Claude launches](#lean-claude-launches-configclaude-lean), [warm window](#warm-window-configwarm-window), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [short memory](#short-memory-configshort-memory), and [Calm preference](#calm-preference-configcalm), and [scripted checks](#scripted-checks-configscripted-checks) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [short memory](#short-memory-configshort-memory), [compaction rules](#compaction-rules-configcompact-rules-configworker-compact-rules), and [Calm preference](#calm-preference-configcalm), and [scripted checks](#scripted-checks-configscripted-checks) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
@@ -1725,8 +1725,9 @@ Without that file the checks are skipped with a one-line note.
 
 ## Lean Claude launches (config/claude-lean)
 
-The optional local, gitignored `config/claude-lean` presence flag opts this home into starting Claude with less loaded into every session.
+The optional local, gitignored `config/claude-lean` file opts this home into starting Claude with less loaded into every session.
 With the file absent, launch commands are unchanged.
+The file may be empty, or hold one `window=<tokens>` line.
 
 Start the main session with `bin/fm-claude-lean.sh [claude args...]`, which is plain `claude` when the flag is absent.
 `bin/fm-spawn.sh` applies the same shape to every Claude crewmate, scout, secondmate, and relaunch.
@@ -1744,6 +1745,13 @@ Start the main session with `bin/fm-claude-lean.sh [claude args...]`, which is p
 Of the user's hooks only Herdr's `SessionStart` session reporter is kept, because a Herdr relaunch resumes the session it reported.
 Every other user hook is dropped, including the session context that tools such as `gh-axi` install; pipeline agents on a `disable_project_settings` repository still run them.
 The supervision host's headless engine already runs Claude in safe mode and is unaffected.
+
+### Compaction window
+
+A lean session keeps the auto-compaction window it would have had.
+The generated `--settings` file carries `autoCompactWindow`, top-level and per model, from `~/.claude/settings.json`, including for a launch under another account's config directory, and nothing writes that file.
+A `window=<tokens>` line in `config/claude-lean` instead forces that window on the main session, workers, and pipeline agents through `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, which outranks the settings keys.
+Claude Code raises a value under 100000 to 100000.
 
 ### Pipeline runs
 
@@ -1825,6 +1833,38 @@ The script's header owns usage and the refusals.
 
 The idle clock starts at the newest park, and no park runs while nothing is under way, so an idle home with an empty fleet is not cleared automatically.
 A fresh session replaces [warm-cache compaction](#warm-cache-compaction-configwarm-compact) of the primary while `fresh` is on.
+
+## Compaction rules (config/compact-rules, config/worker-compact-rules)
+
+Two optional local, gitignored files tell a Claude session what its compaction summary must keep.
+With both absent, nothing changes.
+Other harnesses are unaffected, because their hooks cannot add compaction instructions.
+
+### Primary session
+
+`config/compact-rules` is a presence flag for the Claude primary of a plain checkout or secondmate home.
+It is per home and is not inherited.
+
+- A `PreCompact` hook asks for a summary under five headings: the captain's open asks, promises, unfiled rulings, preferences and lessons, live work, and now.
+- Lines marked `UNFILED` are the lessons a compaction before [`/stow`](../.agents/skills/stow/SKILL.md) would otherwise lose, and the summary ends by telling main to file them first.
+- A `PostCompact` hook appends one JSON line per compaction to `state/compactions.log`.
+- A Stop hook asks main, once per session, to suggest `/stow` to the captain when context is within 50000 tokens of the compaction point, which is derived from the configured window.
+
+A compaction is never blocked, and it cannot write files.
+`bin/fm-compact-rules.sh report` prints the log as a table.
+`lost` and `added` count open items whose disk record changed across the compaction, so an item the summary merely omits does not show there.
+The script header owns the log fields, the reminder's window lookup, and its margins.
+
+The reminder is separate from the [stow guard](#stow-guard-configstow-guard), which asks main to run `/stow` at a fixed context size.
+A stow guard `tokens` value above the compaction point never fires, so keep it below the window.
+
+### Workers
+
+`config/worker-compact-rules` applies to every Claude ship and scout that `bin/fm-spawn.sh` starts, but not to secondmates.
+Their `.claude/settings.local.json` gets a `PreCompact` hook with compaction instructions for one task, and a `SessionStart` hook with read rules for a small context window.
+The file may be empty, or hold one `window=<tokens>` line that sets the workers' auto-compaction window.
+Without that line workers keep the [same window as any lean session](#compaction-window), or Claude's own when not lean.
+The file is inherited by secondmate homes, and a change applies from the next spawn.
 
 ## Codex permission mode (config/codex-permission-mode)
 

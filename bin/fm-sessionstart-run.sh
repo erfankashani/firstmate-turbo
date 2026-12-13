@@ -137,6 +137,11 @@ if [ -z "$SOURCE" ] && [ ! -t 0 ]; then
   ')
 fi
 
+# A new conversation ends the earlier ones, so their compaction log lines close.
+case "$SOURCE" in
+  startup|new|clear) "$SCRIPT_DIR/fm-compact-rules.sh" fill >/dev/null 2>&1 || true ;;
+esac
+
 case "$SOURCE" in
   resume|reload|fork)
     exec "$SCRIPT_DIR/fm-sessionstart-nudge.sh"

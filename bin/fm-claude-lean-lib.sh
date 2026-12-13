@@ -10,10 +10,17 @@
 #   - this home's pipeline runs use a separate no-mistakes home whose claude
 #     is lean, so the shared ~/.no-mistakes is never edited.
 # FM_CLAUDE_LEAN_ROOT (default ~/.firstmate-lean) holds the pipeline home.
+# FM_CLAUDE_LEAN_WINDOW, when a caller sets it, is the auto-compaction window
+# the generated settings force; otherwise the user's own windows apply.
 
 # User skills handed back, and built-in skills switched off.
 FM_CLAUDE_LEAN_USER_SKILLS='no-mistakes lavish chrome-devtools-axi'
 FM_CLAUDE_LEAN_OFF_SKILLS='design design-sync dataviz update-config debug code-review simplify batch fewer-permission-prompts doctor claude-approvals loop schedule eval-builder claude-api run run-skill-generator plugin-authoring artifact-design artifact-diagramming artifact-capabilities keybindings-help ship ship-local steward claude-in-chrome computer-use init security-review'
+
+# The window=<tokens> line of a turbo config file, or nothing.
+fm_claude_window_setting() {  # <config-file>
+  [ ! -f "$1" ] || sed -n 's/^window=\([1-9][0-9]*\)$/\1/p' "$1" | tail -n 1
+}
 
 fm_claude_lean_root() {
   printf '%s\n' "${FM_CLAUDE_LEAN_ROOT:-${HOME:-}/.firstmate-lean}"
@@ -58,20 +65,30 @@ fm_claude_lean_flags() {  # <claude-config-dir> <state-dir>
 
 # Write <out>: the user's settings without plugins or hooks, except Herdr's
 # session reporter (Herdr relaunch reads what it reports), then <base-json>,
-# then the unused built-in skills off and the Artifact tool denied. Private
+# then the unused built-in skills off and the Artifact tool denied. The
+# auto-compaction windows in ~/.claude/settings.json are carried even when
+# <claude-config-dir> is another account's. Private
 # because user settings may hold env secrets. <base-json> may be the contents of
 # <out> itself.
 fm_claude_lean_settings() {  # <claude-config-dir> <base-json> <out>
-  local user='{}' merged
+  local user='{}' own='{}' merged
   [ ! -f "$1/settings.json" ] || user=$(cat "$1/settings.json") || return 1
-  merged=$(printf '%s\n%s\n' "$user" "$2" | jq -s --arg off "$FM_CLAUDE_LEAN_OFF_SKILLS" '
+  [ "$1" = "${HOME:-}/.claude" ] || [ ! -f "${HOME:-}/.claude/settings.json" ] ||
+    own=$(cat "$HOME/.claude/settings.json") || return 1
+  merged=$(printf '%s\n%s\n%s\n' "$user" "$2" "$own" | jq -s --arg off "$FM_CLAUDE_LEAN_OFF_SKILLS" \
+    --arg window "${FM_CLAUDE_LEAN_WINDOW:-}" '
+    .[2] as $own |
     ([.[0].hooks.SessionStart[]?
       | .hooks |= map(select(.command | test("herdr-agent-state")))
       | select(.hooks != [])]) as $herdr
     | (.[0] | del(.hooks, .enabledPlugins, .extraKnownMarketplaces)
        | if $herdr == [] then . else .hooks.SessionStart = $herdr end) * .[1]
     | .skillOverrides += ($off | split(" ") | map({(.): "off"}) | add)
-    | .permissions.deny += ["Artifact"]') || {
+    | .permissions.deny += ["Artifact"]
+    | (if $own.autoCompactWindow then .autoCompactWindow = $own.autoCompactWindow else . end)
+    | reduce ($own.modelSettings // {} | to_entries[] | select(.value.autoCompactWindow)) as $m
+        (.; .modelSettings[$m.key].autoCompactWindow = $m.value.autoCompactWindow)
+    | if $window == "" then . else .env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = $window end') || {
     echo "error: config/claude-lean could not merge $1/settings.json into this launch's settings; fix that file" >&2
     return 1
   }

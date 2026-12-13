@@ -125,6 +125,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-precheck.sh`         | Run a project's declared fast checks before the pipeline and skip an already-passed tree (see [configuration.md](configuration.md#scripted-checks-configscripted-checks)) |
 | `fm-short-memory.sh`     | Opt-in fresh main session: take a handoff note, record open items, and clear an idle large conversation (see [configuration.md](configuration.md#short-memory-configshort-memory)) |
 | `fm-short-memory-lib.sh` | The short-memory script rules, reset guards, and open-items record                  |
+| `fm-compact-rules.sh`    | Compaction instructions, one log line per compaction, and the `/stow` reminder      |
 | `fm-claude-lean.sh`      | Start the main Claude session, lean when `config/claude-lean` is present          |
 | `fm-claude-lean-lib.sh`  | Single owner of the lean Claude launch shape and its pipeline home                  |
 | `fm-nm-run-lib.sh`       | Single owner of shared no-mistakes run-attribution primitives and rules             |

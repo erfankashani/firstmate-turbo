@@ -431,7 +431,8 @@ family_for_basename() {
     fm-afk-contract.test.sh|fm-afk-inject-e2e.test.sh|fm-afk-return.test.sh|\
     fm-supervision-host.test.sh|fm-supervision-host-drain.test.sh|\
     fm-supervision-host-hook.test.sh|fm-supervision-host-park.test.sh|\
-    fm-host-mirror.test.sh|fm-short-memory.test.sh|fm-short-memory-host.test.sh)
+    fm-host-mirror.test.sh|fm-short-memory.test.sh|fm-short-memory-host.test.sh|\
+    fm-compact-rules.test.sh)
       printf '%s\n' afk
       ;;
     fm-bearings-board-render.test.sh|fm-bearings-snapshot.test.sh|fm-contributions.test.sh|\
@@ -1376,6 +1377,9 @@ families_for_changed_path() {
       printf '%s\n' afk
       printf '%s\n' "__script__:fm-claude-stop-autoarm.test.sh"
       printf '%s\n' live-harness-optin
+      ;;
+    bin/fm-compact-rules.sh)
+      printf '%s\n' __script__:fm-compact-rules.test.sh
       ;;
     bin/fm-supervisor-target-lib.sh)
       printf '%s\n' watcher-wake-lock

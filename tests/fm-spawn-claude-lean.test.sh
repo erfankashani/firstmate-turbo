@@ -156,6 +156,59 @@ test_secondmate_is_lean() {
   pass "a lean secondmate launch keeps its hooks and inherits the switch"
 }
 
+test_window_is_carried() {
+  local out settings account
+  make_case window window-a1
+  : > "$HOME_DIR/config/claude-lean"
+  printf '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":300000}}}\n' > "$USER_HOME/.claude/settings.json"
+  account="$CASE_DIR/account"
+  mkdir -p "$account"
+  printf '{"modelSettings":{"claude-opus-5-5":{"autoCompactWindow":500000,"effortLevel":"low"}}}\n' \
+    > "$account/settings.json"
+  # shellcheck disable=SC2016  # expanded by the inner shell
+  settings='. "$1/bin/fm-claude-lean-lib.sh"; fm_claude_lean_settings "$2" "{}" "$3"'
+  HOME="$USER_HOME" bash -c "$settings" _ "$ROOT" "$account" "$CASE_DIR/out.json" || fail "settings failed"
+  jq -e '.modelSettings["claude-opus-5-5"] == {"autoCompactWindow":300000,"effortLevel":"low"}
+      and (has("env") | not)' "$CASE_DIR/out.json" >/dev/null \
+    || fail "an account launch must carry the user's own window: $(cat "$CASE_DIR/out.json")"
+
+  printf 'window=250000\n' > "$HOME_DIR/config/claude-lean"
+  out=$(run_case_spawn window-a1 "$PROJ_DIR" --mode no-mistakes --yolo off)
+  expect_code 0 $? "lean spawn should succeed: $out"
+  out=$(launched_argv) || fail "lean window: the emitted launch failed to run"
+  jq -e '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW == "250000"' "$(arg_after "$out" --settings)" >/dev/null \
+    || fail "config/claude-lean window= must reach the worker"
+  pass "lean launches carry the user's compaction window, or the turbo override"
+}
+
+test_worker_compact_rules() {
+  local out local_settings
+  make_case rules rules-a1
+  out=$(run_case_spawn rules-a1 "$PROJ_DIR" --mode no-mistakes --yolo off)
+  expect_code 0 $? "spawn should succeed: $out"
+  local_settings="$WT_DIR/.claude/settings.local.json"
+  jq -e '(.hooks | has("PreCompact") or has("SessionStart") | not) and (has("env") | not)' \
+    "$local_settings" >/dev/null || fail "off by default: $(cat "$local_settings")"
+
+  make_case rules-on rules-b2
+  printf 'window=150000\n' > "$HOME_DIR/config/worker-compact-rules"
+  : > "$HOME_DIR/config/claude-lean"
+  out=$(run_case_spawn rules-b2 "$PROJ_DIR" --scout)
+  expect_code 0 $? "spawn with the rules should succeed: $out"
+  local_settings="$WT_DIR/.claude/settings.local.json"
+  jq -e '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW == "150000" and .hooks.UserPromptSubmit' \
+    "$local_settings" >/dev/null || fail "window and busy hooks: $(cat "$local_settings")"
+  out=$(printf '{"transcript_path":"/t.jsonl"}' |
+    sh -c "$(jq -r '.hooks.PreCompact[0].hooks[0].command' "$local_settings")")
+  assert_contains "$out" "Full transcript of this session: /t.jsonl" "the registered PreCompact command"
+  out=$(sh -c "$(jq -r '.hooks.SessionStart[0].hooks[0].command' "$local_settings")" </dev/null)
+  assert_contains "$out" "small context window" "the registered SessionStart command"
+  out=$(launched_argv) || fail "rules: the emitted launch failed to run"
+  jq -e '.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW == "150000"' "$(arg_after "$out" --settings)" >/dev/null \
+    || fail "the lean settings file must carry the worker window"
+  pass "config/worker-compact-rules adds the worker rules and window, off by default"
+}
+
 test_pipeline_home() {
   local out nm argv wt_db
   make_case pipe pipe-a1
@@ -234,6 +287,8 @@ test_main_launcher() {
 test_switch_off_is_unchanged
 test_ship_and_scout_are_lean
 test_secondmate_is_lean
+test_window_is_carried
+test_worker_compact_rules
 test_pipeline_home
 test_pipeline_refusals
 test_main_launcher

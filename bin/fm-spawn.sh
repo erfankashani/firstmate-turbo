@@ -947,6 +947,12 @@ fi
 if ! CLAUDE_LEAN=$(fm_config_source_present "$CONFIG/claude-lean"); then
   exit 1
 fi
+if ! WORKER_COMPACT=$(fm_config_source_present "$CONFIG/worker-compact-rules"); then
+  exit 1
+fi
+FM_CLAUDE_LEAN_WINDOW=$(fm_claude_window_setting "$CONFIG/claude-lean")
+WORKER_WINDOW=
+[ "$WORKER_COMPACT" != 1 ] || WORKER_WINDOW=$(fm_claude_window_setting "$CONFIG/worker-compact-rules")
 # Set by the forge agreement below for a forge=external ship.
 EXTERNAL_REVIEW=0
 EXTERNAL_BACKUP_REMOTE=
@@ -6623,7 +6629,15 @@ BUSY_GEN=
       j_stop=$(json_escape "${stop_turnend}$busy_cmd_prefix idle $busy_suffix --event stop 2>/dev/null || true")
       stop_entry="\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stop\"}]}],"
     fi
-    hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
+    # config/worker-compact-rules (docs/configuration.md "Compaction rules").
+    worker_hooks=
+    worker_env=
+    if [ "$WORKER_COMPACT" = 1 ] && [ "$KIND" != secondmate ]; then
+      rules_cmd=$(shell_quote "$FM_ROOT/bin/fm-compact-rules.sh")
+      worker_hooks=",\"PreCompact\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$(json_escape "$rules_cmd worker-precompact")\"}]}],\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$(json_escape "$rules_cmd worker-rules")\"}]}]"
+      [ -z "$WORKER_WINDOW" ] || worker_env="\"env\":{\"CLAUDE_CODE_AUTO_COMPACT_WINDOW\":\"$WORKER_WINDOW\"},"
+    fi
+    hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]${worker_hooks}}"
     if [ "$KIND" = secondmate ]; then
       session_keys='"feedbackDrafts":"off",'
       if [ "$KEEP_AI_TRAILERS" != 1 ]; then
@@ -6632,7 +6646,7 @@ BUSY_GEN=
       printf '{%s%s}\n' "$session_keys" "$hooks_json" >"$STATE_REAL/$ID.claude-settings.json"
     else
       mkdir -p "$WT/.claude"
-      printf '{%s}\n' "$hooks_json" >"$WT/.claude/settings.local.json"
+      printf '{%s%s}\n' "$worker_env" "$hooks_json" >"$WT/.claude/settings.local.json"
       exclude_path '.claude/settings.local.json'
     fi
     ;;
@@ -7619,6 +7633,8 @@ case "$LAUNCH" in
         claude_settings=${claude_settings//__CLAUDEATTRIBUTION__/} ||
         claude_settings=${claude_settings//__CLAUDEATTRIBUTION__/,'"attribution":{"commit":"","pr":"","sessionUrl":false}'}
     fi
+    # --settings outranks the worktree's settings file, so it must agree.
+    [ "$KIND" = secondmate ] || [ -z "$WORKER_WINDOW" ] || FM_CLAUDE_LEAN_WINDOW=$WORKER_WINDOW
     fm_claude_lean_settings "$claude_config_dir" "$claude_settings" "$claude_settings_file" || exit 1
     CLAUDE_LEAN_FLAGS=$(fm_claude_lean_flags "$claude_config_dir" "$STATE_REAL") || exit 1
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$claude_settings_file")}
