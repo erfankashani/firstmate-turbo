@@ -69,7 +69,8 @@ wait_free() {  # <seconds> [file]
     else
       seen=0
     fi
-    [ "$SECONDS" -lt "$end" ] || return 1
+    # One good read always gets its confirming read, even past the deadline.
+    [ "$seen" -gt 0 ] || [ "$SECONDS" -lt "$end" ] || return 1
     sleep "$POLL"
   done
 }
