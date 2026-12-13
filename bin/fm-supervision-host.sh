@@ -214,6 +214,11 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-supervisor-target-lib.sh"
 # shellcheck source=bin/fm-warm-compact-lib.sh
 . "$SCRIPT_DIR/fm-warm-compact-lib.sh"
+# shellcheck source=bin/fm-classify-lib.sh
+. "$SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-short-memory-lib.sh
+. "$SCRIPT_DIR/fm-short-memory-lib.sh"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 
 FIRST_ARM_RESTART=0
 case "${1:-}" in
@@ -595,6 +600,7 @@ warm_compact_tick() {
   WARM_COMPACT_LAST_TICK=$PARK_ELAPSED
   turn_crosses_boundary && return 0
   if [ "$PRIMARY" = claude ] && [ "$WARM_COMPACT_PRIMARY_DONE" -eq 0 ] && [ -n "${FM_WARM_COMPACT_TRANSCRIPT:-}" ] \
+    && ! { fm_short_memory_config "$CONFIG" && [ "$FM_SHORT_MEMORY_FRESH" = on ]; } \
     && target=$(discover_supervisor_target) && backend=$(discover_supervisor_backend); then
     verdict=$(fm_warm_compact_primary "$CONFIG" "$backend" "$target" "$PARK_ELAPSED" "$FM_WARM_COMPACT_TRANSCRIPT" 0)
     case "$verdict" in sent | failed) WARM_COMPACT_PRIMARY_DONE=1; log_line "warm-compact	primary	$verdict" ;; esac
@@ -612,6 +618,40 @@ warm_compact_tick() {
         ;;
     esac
   fi
+}
+
+# Fresh main session (docs/configuration.md "Short memory"): record what a reset
+# needs, and once per park start one after the primary sat idle past the
+# threshold with a large conversation. The reset runs on its own, since main's
+# handoff turn ends this park.
+SHORT_MEMORY_LAST_TICK=-1
+SHORT_MEMORY_DONE=0
+
+short_memory_tick() {
+  local backend target transcript=${FM_WARM_COMPACT_TRANSCRIPT:-} tokens
+  [ "$PRIMARY" = claude ] && [ "$SHORT_MEMORY_DONE" -eq 0 ] && [ -n "$transcript" ] || return 0
+  fm_short_memory_config "$CONFIG" && [ "$FM_SHORT_MEMORY_FRESH" = on ] || return 0
+  park_elapsed
+  if [ "$SHORT_MEMORY_LAST_TICK" -ge 0 ] && [ $((PARK_ELAPSED - SHORT_MEMORY_LAST_TICK)) -lt "$WARM_COMPACT_TICK" ]; then
+    return 0
+  fi
+  if [ "$SHORT_MEMORY_LAST_TICK" -lt 0 ]; then
+    target=$(discover_supervisor_target) && backend=$(discover_supervisor_backend) || return 0
+    printf 'backend=%s\ntarget=%s\ntmux=%s\ntranscript=%s\n' "$backend" "$target" "${TMUX:-}" "$transcript" \
+      > "$STATE/.short-memory-session"
+  fi
+  SHORT_MEMORY_LAST_TICK=$PARK_ELAPSED
+  [ "$PARK_ELAPSED" -ge "$FM_SHORT_MEMORY_IDLE" ] && ! turn_crosses_boundary || return 0
+  [ "$(cat "$STATE/.short-memory-done" 2>/dev/null)" != "$transcript" ] || return 0
+  fm_afk_contract_away_present "$STATE" && return 0
+  tokens=$(fm_warm_compact_context_tokens "$transcript")
+  [ -n "$tokens" ] && [ "$tokens" -ge "$FM_SHORT_MEMORY_MIN" ] || return 0
+  SHORT_MEMORY_DONE=1
+  log_line "short-memory	reset	tokens=$tokens idle=$PARK_ELAPSED"
+  set -m
+  FM_HOME="$FM_HOME" nohup "$SCRIPT_DIR/fm-short-memory.sh" reset >/dev/null 2>&1 </dev/null &
+  disown "$!" 2>/dev/null || true
+  set +m
 }
 
 # Run the engine compaction as a bounded background turn the cleanup can stop,
@@ -656,6 +696,52 @@ mark_engine_compacted() {  # <ended>
   fi
 }
 
+# Short memory (docs/configuration.md "Short memory"): a close main-only rules
+# prove empty is acknowledged here, logged, and never reaches main. Returns 0
+# with the successor watcher parked on, 1 to deliver the close unchanged.
+short_memory_drop() {  # <reason>
+  local generation problem=
+  [ "$PRIMARY" = claude ] && [ "$ATTENDED_WHY" = main-only ] || return 1
+  fm_short_memory_config "$CONFIG" && [ "$FM_SHORT_MEMORY_RULES" = on ] || return 1
+  host_still_owner || return 1
+  turn_crosses_boundary && return 1
+  fm_short_memory_droppable "$1" || return 1
+  if ! ARM_OWN_GROUP=1 start_successor "$CLOSED_ARM_PID" \
+    || { [ -n "$SUCCESSOR_GENERATION" ] \
+      && ! "$SCRIPT_DIR/fm-watch-arm.sh" --handling-delivered "$SUCCESSOR_GENERATION" --watcher-pid "$SUCCESSOR_WATCHER" >/dev/null 2>&1; }; then
+    short_memory_keep "the successor watcher could not be verified"
+    return 1
+  fi
+  fm_recovery_marker_snapshot "$STATE/.watcher-down" || true
+  generation=${FM_RECOVERY_MARKER_TOKEN##*:}
+  # An acknowledgement normally follows a drain, which leaves the queue file.
+  : >> "$FM_WAKE_QUEUE"
+  if [ -z "$generation" ] \
+    || ! problem=$("$SCRIPT_DIR/fm-wake-drain.sh" --ack-through "$FM_SHORT_MEMORY_CUTOFF" --recovery-generation "$generation" 2>&1); then
+    short_memory_keep "the acknowledgement failed: $(printf '%s' "${problem:-no recovery episode}" | tr '\n\t' '  ' | cut -c1-200)"
+    return 1
+  fi
+  fm_short_memory_log_drops
+  log_line "short-memory	drop	$1"
+  if ! fm_recovery_marker_handling_settled "$STATE/.watcher-down"; then
+    log_line "handling-settle-failed	short-memory	successor=$SUCCESSOR_PID"
+  fi
+  ARM_PID=$SUCCESSOR_PID
+  ARM_OUT=$SUCCESSOR_OUT
+  SUCCESSOR_PID=
+  SUCCESSOR_OUT=
+  ARM_TEXT=
+}
+
+# A failed drop leaves the ordinary pass-through: stop the successor this
+# attempt started and put the episode back to downtime so main is delivered to.
+short_memory_keep() {  # <why>
+  log_line "short-memory	kept	$1"
+  retire_successor
+  [ -z "$SUCCESSOR_GENERATION" ] \
+    || fm_recovery_marker_publish "$STATE/.watcher-down" downtime >/dev/null 2>&1 || true
+}
+
 # Wait for the current arm to close. Returns 0 with ARM_TEXT set,
 # or 1 when the park boundary arrives first.
 await_close() {
@@ -665,6 +751,7 @@ await_close() {
     [ "$READY_PENDING" -eq 0 ] || stream_ready_line
     boundary_reached && return 1
     warm_compact_tick
+    short_memory_tick
     # Probe the arm's exit twice a second between POLL-cadence checks, without
     # changing the outer identity refresh, readiness, or boundary cadence.
     i=$((POLL * 2))
@@ -1276,6 +1363,7 @@ while :; do
   # unless the supervision session may take it (attended_acceptor).
   if ! fm_afk_contract_away_present "$STATE"; then
     if ! attended_acceptor "$(printf '%s\n' "$REASON" | head -n 1)"; then
+      ! short_memory_drop "$REASON" || continue
       log_line "pass-through	attended	$ATTENDED_WHY	$(printf '%s\n' "$REASON" | head -n 1)"
       acknowledged_handback
       if [ "$ATTENDED_WHY" = main-only ]; then

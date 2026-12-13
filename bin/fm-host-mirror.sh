@@ -165,6 +165,15 @@ operational() {  # <text>
 # (injected, operational, or already recorded) returns 0.
 append_entry() {  # <captain|main> <text> [<id>]
   local tag=$1 text=$2 id=${3:-} key last seq tmp record digest lines=0 recorded=/dev/null
+  # Short memory's handoff turn is machinery: neither its typed request nor
+  # main's reply to it is the captain's dialog.
+  if [ -f "$CONFIG/short-memory" ]; then
+    if [ "$tag" = captain ]; then
+      ! printf '%s' "$text" | "$SCRIPT_DIR/fm-operational-input.sh" doorbell-kind >/dev/null 2>&1 || return 0
+    elif [ -n "$(find "$STATE/.short-memory-handoff-turn" -mmin -20 2>/dev/null)" ]; then
+      return 0
+    fi
+  fi
   if [ "$tag" = captain ]; then
     case "${text#"${text%%[![:space:]]*}"}" in
       '<task-notification>'*) return 0 ;;

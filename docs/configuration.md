@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [lean Claude launches](#lean-claude-launches-configclaude-lean), [warm window](#warm-window-configwarm-window), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), and [Calm preference](#calm-preference-configcalm), and [scripted checks](#scripted-checks-configscripted-checks) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [short memory](#short-memory-configshort-memory), and [Calm preference](#calm-preference-configcalm), and [scripted checks](#scripted-checks-configscripted-checks) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
@@ -1783,6 +1783,48 @@ A number that is not a whole number reads as its default.
 [`bin/fm-warm.sh`](../bin/fm-warm.sh) owns the full rule, the phases, the quota read, which backends take part, and what happens when a note or data is missing.
 The watcher drives it, so nothing closes while no watcher is running.
 The file is inherited by secondmate homes.
+
+## Short memory (config/short-memory)
+
+The optional local, gitignored `config/short-memory` file opts this home into keeping the main session's history short.
+With the file absent, nothing changes.
+It acts only where the attended [supervision host](#supervision-host-configsupervision-host) runs beside a Claude primary.
+The file may be empty, or hold these `key=value` lines; a value that does not parse reads as its default.
+The flag is inherited by secondmate homes.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `rules` | `on` | `off` delivers every notification to main as before. |
+| `fresh` | `on` | `off` never clears the main session. |
+| `idle-seconds` | `2700` | How long main must sit idle before a fresh session. |
+| `min-context-tokens` | `100000` | A smaller conversation is kept. |
+
+### Script rules
+
+A notification that would pass straight to main is instead acknowledged by the host when a rule proves it would show nothing new.
+Every rule needs all of these as well: every queued row passes a rule, no captain outcome or note is waiting unseen, and no supervision turn holds rows.
+A `signal` row (a decision, blocker, failure, finished or PR-ready report, or contribution) and a heartbeat never pass a rule.
+
+| Rule | Dropped notification | Required evidence |
+| --- | --- | --- |
+| R1 | A re-arm check | Nothing is queued. |
+| R2 | A quiet-worker check | The task's newest event is an open captain decision, a captain hold, or a pause not yet due; main has replied to the captain since; no instruction to the worker is unread. |
+| R3 | A finished-worker check | The recorded state is `done` and main already gave the captain its PR URL. |
+| R4 | A [repeat decision reminder](#open-decision-reminders-configopen-decision-reminders) | As R2, for that decision; it stays in every drain's open-decisions list. |
+| R8 | A GitHub connectivity failure | A later read of that URL succeeded. |
+
+"Main has replied" reads the [dialog mirror](supervision-host.md#the-dialog-mirror); a reply that only acknowledges, such as "Captain, shipshape.", does not count.
+`state/.short-memory.log` records each dropped row with its rule and evidence.
+
+### Fresh session
+
+While the host is parked, and main has been idle past `idle-seconds` with a conversation of at least `min-context-tokens`, [`bin/fm-short-memory.sh`](../bin/fm-short-memory.sh) asks main to file anything that exists only in conversation and to write a short handoff note, records the open items, and sends `/clear`.
+The new session's start digest carries a HANDOFF section with that note, the latest dialog, the earlier transcript path, and a check that every recorded open item is still recorded; a missing one is listed and logged.
+The script's header owns usage and the refusals.
+`bin/fm-short-memory.sh reset-now` runs the same steps at once, for measurements.
+
+The idle clock starts at the newest park, and no park runs while nothing is under way, so an idle home with an empty fleet is not cleared automatically.
+A fresh session replaces [warm-cache compaction](#warm-cache-compaction-configwarm-compact) of the primary while `fresh` is on.
 
 ## Codex permission mode (config/codex-permission-mode)
 

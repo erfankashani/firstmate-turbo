@@ -797,6 +797,12 @@ fi
 # authority, and another session may be actively handling it. It still runs
 # fm-guard.sh directly with non-mutating advisory text, so the same alarms
 # surface without repair commands.
+if [ "$REEMIT" -eq 1 ] && [ "$SESSION_SOURCE" = clear ] && [ "$READ_ONLY" -eq 0 ] \
+  && [ -f "$STATE/.short-memory-pending" ]; then
+  subsection "HANDOFF FROM THE PREVIOUS SESSION"
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-short-memory.sh" handoff 2>&1
+fi
+
 stage wake-queue
 subsection "WAKE QUEUE"
 if [ "$READ_ONLY" -eq 1 ]; then

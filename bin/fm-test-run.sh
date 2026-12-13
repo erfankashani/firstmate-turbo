@@ -431,7 +431,7 @@ family_for_basename() {
     fm-afk-contract.test.sh|fm-afk-inject-e2e.test.sh|fm-afk-return.test.sh|\
     fm-supervision-host.test.sh|fm-supervision-host-drain.test.sh|\
     fm-supervision-host-hook.test.sh|fm-supervision-host-park.test.sh|\
-    fm-host-mirror.test.sh)
+    fm-host-mirror.test.sh|fm-short-memory.test.sh|fm-short-memory-host.test.sh)
       printf '%s\n' afk
       ;;
     fm-bearings-board-render.test.sh|fm-bearings-snapshot.test.sh|fm-contributions.test.sh|\
@@ -1370,7 +1370,7 @@ families_for_changed_path() {
       printf '%s\n' real-herdr-gated
       ;;
     bin/fm-supervision-host.sh|bin/fm-supervision-handoff.sh|bin/fm-supervision-engine-lib.sh|\
-    bin/fm-branch-report.sh|bin/fm-branch-dispatch.mjs)
+    bin/fm-branch-report.sh|bin/fm-branch-dispatch.mjs|bin/fm-short-memory.sh|bin/fm-short-memory-lib.sh)
       # The supervision host and its parts: its own suite and live guard, plus
       # the Claude Stop hook that runs it.
       printf '%s\n' afk
