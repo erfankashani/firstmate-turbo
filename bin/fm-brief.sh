@@ -505,6 +505,15 @@ if [ -e "$CONFIG/wait-no-turns" ]; then
   WAIT_BLOCK="$WAIT_SECTION"$'\n\n'
 fi
 
+# Ship and scout workers record script steps for the live board;
+# bin/fm-progress.sh owns the record.
+PROGRESS_CMD="FM_DATA_OVERRIDE=$(shell_quote "$DATA") $(shell_quote "$FM_ROOT/bin/fm-progress.sh") $(shell_quote "$ID")"
+IFS= read -r -d '' PROGRESS_SECTION <<EOF || true
+# Script progress
+So a supervisor can watch your scripts without asking you, record script steps (tests, builds, lab runs, background scripts - not your reasoning) with \`$PROGRESS_CMD <command>\`: \`plan <step>...\` up front (one word each), then \`start <step> --about '<a few words>'\` and \`done <step>\` or \`fail <step>\` around each run; when the script can report counts, add \`--total <N>\` to \`start\` and call \`tick <step> <finished>\` as it advances.
+EOF
+PROGRESS_SECTION=${PROGRESS_SECTION%$'\n'}
+
 if [ "$KIND" = secondmate ]; then
 SECONDMATE_PROJECTS=""
 idx=1
@@ -716,7 +725,7 @@ The report is the only thing that survives, so anything worth keeping must be in
 
 # Rules
 1. Never push to any remote and never open a PR.
-2. Stay inside this worktree; outside it, write only the report and status file below, except for the task's empty-inventory attestation through \`fm-captain-hold.sh complete --none\`, exactly as specified under Definition of done.
+2. Stay inside this worktree; outside it, write only the report, status file, and script progress record below, except for the task's empty-inventory attestation through \`fm-captain-hold.sh complete --none\`, exactly as specified under Definition of done.
 3. Use gh-axi for GitHub operations and chrome-devtools-axi for browser operations.
 4. Report status by appending one line:
    \`$STATUS_APPEND\`
@@ -736,6 +745,8 @@ $CREWMATE_PAUSE_INSTRUCTIONS
    Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (same \`[key=<slug>]\` if you opened it with one) as you resume.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
+
+$PROGRESS_SECTION
 
 $WAIT_BLOCK$INBOX_SECTION
 
@@ -821,6 +832,8 @@ $ASK_USER_BLOCK
    Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (same \`[key=<slug>]\` if you opened it with one) as you resume.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
+
+$PROGRESS_SECTION
 
 $WAIT_BLOCK$INBOX_SECTION
 
