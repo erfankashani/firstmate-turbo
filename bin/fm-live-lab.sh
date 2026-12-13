@@ -47,8 +47,10 @@
 #                    process. up records the Claude store, Pi trust store, and
 #                    ~/.treehouse it selected, so check and down use those same
 #                    paths even from a later shell with another HOME.
-#   trust            Claude: bin/fm-claude-trust.sh --lab-home for the primary
-#                    and the spawn's own registration for the mate and worker. Pi:
+#   trust            Claude: bin/fm-claude-trust.sh --lab-home for the lab home,
+#                    before any spawn (a worker's --add-dir reaches into it) and
+#                    again before the primary, and the spawn's own registration
+#                    for the mate and worker. Pi:
 #                    --approve, which trusts project-local files for this run
 #                    only, so the Pi trust store is never written and all of
 #                    .pi/extensions loads; sessions stay under
@@ -571,6 +573,11 @@ cmd_up() {
   mkdir -m 700 "$TMUX_DIR/tmux-$(id -u)" || die "cannot create the lab tmux socket directory"
   lab_run tmux -S "$(lab_socket)" -f /dev/null new-session -d -s firstmate -n lab -x 220 -y 60 -c "$ROOT" || die "cannot start the lab tmux server"
   record_launch_pid "$(lab_tmux display-message -p '#{pid}')"
+
+  # A worker's --add-dir reaches into this home, so trust it before any spawn.
+  if [ "$harness" = claude ]; then
+    lab_run "$CLAUDE_TRUST" --lab-home "$LAB" >/dev/null || die "cannot register Claude trust for the lab home"
+  fi
 
   if [ "$mate" = yes ]; then
     spawn_mate || die "cannot seed and launch the second mate"
