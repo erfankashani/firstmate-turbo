@@ -53,7 +53,7 @@ if [ -e "$OUT/$TREE.pass" ]; then
   echo "precheck: PASS - skipped, this tree already passed; log: $LOG"
   exit 0
 fi
-mkdir -p "$OUT" && : > "$LOG" || fail "cannot write $LOG"
+{ mkdir -p "$OUT" && : > "$LOG"; } || fail "cannot write $LOG"
 
 count=0
 while IFS= read -r cmd || [ -n "$cmd" ]; do

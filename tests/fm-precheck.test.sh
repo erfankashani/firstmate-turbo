@@ -40,6 +40,7 @@ test_pass_then_skip_on_the_same_tree() {
   local repo
   repo=$(make_repo pass)
   : > "$RUNS"
+  # shellcheck disable=SC2016 # RUNS expands when the check runs.
   declare_checks "$repo" '# comment' '' 'echo ran >> "$RUNS"' 'true'
   precheck "$repo"
   expect_code 0 "$RC" "a passing pre-check ($OUT)"
