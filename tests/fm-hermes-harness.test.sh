@@ -217,6 +217,11 @@ if out=$(fm_test_run_spawn "$home" "$wt" "$fakebin" sm "$proj" --secondmate --ha
 assert_contains "$out" 'crewmate/scout adapter only' 'secondmate diagnostic'
 pass 'scout spawn carries native profile, interactive brief, hook overlay and metadata'
 
+fm_test_spawn_brief "$home" hermes-default
+if ! out=$(FM_FAKE_LAUNCH_LOG="$case_dir/launch-default" fm_test_run_spawn "$home" "$wt" "$fakebin" hermes-default "$proj" --scout --harness hermes 2>&1); then fail "profile-less spawn: $out"; fi
+assert_contains "$(cat "$case_dir/launch-default")" 'chat --tui' 'profile-less launch missing'
+pass 'scout spawn without a Hermes profile launches on macOS Bash 3.2'
+
 fm_test_spawn_brief "$home" hermes-stalled
 if out=$(FM_FAKE_HERMES_STALL_META="$home/state/hermes-stalled.meta" FM_FAKE_HERMES_KILL_LOG="$case_dir/kill" \
   FM_HERMES_READY_POLLS=2 FM_HERMES_POLL_INTERVAL=0 \

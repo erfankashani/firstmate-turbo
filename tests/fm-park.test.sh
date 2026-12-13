@@ -27,14 +27,14 @@ OLD_ISO=2026-01-01T00:00:00Z
 # poll, and stubs for every external tool. Echoes the world dir; the copy's
 # HEAD is in $WORLD/head.
 make_world() {
-  local name=$1 url=$2 world fakebin wt head
+  local name=$1 url=$2 world fakebin wt head pools=${3:-.treehouse}
   world="$TMP_ROOT/$name"
   fakebin="$world/fakebin"
-  mkdir -p "$world/state" "$world/config" "$fakebin" "$world/root/.treehouse/repo-1/3"
+  mkdir -p "$world/state" "$world/config" "$fakebin" "$world/root/$pools/repo-1/3"
   git init -q -b main "$world/project"
   git -C "$world/project" commit -q --allow-empty -m base
-  printf '{}\n' > "$world/root/.treehouse/repo-1/treehouse-state.json"
-  wt="$world/root/.treehouse/repo-1/3/repo"
+  printf '{}\n' > "$world/root/$pools/repo-1/treehouse-state.json"
+  wt="$world/root/$pools/repo-1/3/repo"
   git -C "$world/project" worktree add -q -b fm/lane "$wt" main
   printf 'work\n' > "$wt/work.txt"
   git -C "$wt" add work.txt
@@ -391,6 +391,16 @@ test_park_stops_agent_records_lane_and_leases_slot() {
   out=$(run_park "$w" list)
   case "$out" in "lane	PR $GH_URL	head ${head:0:12}	parked "*) ;; *) fail "park: list output $out" ;; esac
   pass "park evaluates the gate twice, leases the slot, writes a private record, stops the agent once, and declares the wait"
+}
+
+test_park_leases_a_slot_in_a_custom_pool_root() {
+  local w out rc=0
+  w=$(make_world park-custom-root "$GH_URL" pools)
+  gh_fixture "$w/gh.1.json"
+  out=$(run_park "$w" park lane 2>&1) || rc=$?
+  [ "$rc" = 0 ] || fail "custom-root park: exit $rc: $out"
+  grep -qx "lease 3 --lease-holder lane" "$w/treehouse.log" || fail "custom-root park: slot not leased: $(cat "$w/treehouse.log" 2>/dev/null)"
+  pass "a pool outside .treehouse parks and leases without a root flag on macOS Bash 3.2"
 }
 
 test_park_refuses_unsupported_backend_before_side_effects() {
@@ -1207,6 +1217,7 @@ fm_test_run \
   test_github_gate_waits_for_review_bots_or_quiet_window \
   test_gitlab_gate_clean_and_unclean_conditions \
   test_park_stops_agent_records_lane_and_leases_slot \
+  test_park_leases_a_slot_in_a_custom_pool_root \
   test_park_refuses_unsupported_backend_before_side_effects \
   test_park_refuses_when_head_moves_after_the_verdict \
   test_park_refuses_when_the_lane_is_steered_before_the_stop \

@@ -712,4 +712,16 @@ assert_grep 'decoy-recv' "$RECV_HOME/data/backlog.md" "decoy-cwd receipt did not
 assert_absent "$RECV_HOME/state/handoff/ios.outbox.md" "decoy-cwd receipt kept the delivered outbox"
 pass "a cwd .tasks.toml for another backend does not redirect a markdown receipt"
 
+# A failed staging move leaves an item-less outbox that a later resume delivers.
+printf '## In flight\n\n## Queued\n\n## Done\n' > "$RECV_HOME/state/handoff/ios.outbox.md"
+empty_bytes=$(LC_ALL=C wc -c < "$RECV_HOME/state/handoff/ios.outbox.md" | tr -d ' ')
+empty_hash=$(sha256_file "$RECV_HOME/state/handoff/ios.outbox.md")
+printf '2\n%s\n%s\n' "$empty_bytes" "$empty_hash" > "$RECV_HOME/state/handoff/.ios.upload-generation"
+empty_out=$(FM_HOME="$RECV_HOME" "$ROOT/bin/fm-backlog-receive.sh" \
+  state/handoff/ios.outbox.md "$empty_bytes" "$empty_hash" 2 2>&1) \
+  || fail "receipt of an item-less outbox failed: $empty_out"
+assert_contains "$empty_out" 'received: ios moved=0 already=0' "item-less receipt summary"
+assert_absent "$RECV_HOME/state/handoff/ios.outbox.md" "item-less receipt kept the delivered outbox"
+pass "an item-less delivered outbox is received and released"
+
 echo "ALL TESTS PASSED"
