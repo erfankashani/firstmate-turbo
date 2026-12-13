@@ -1737,19 +1737,23 @@ The optional local, gitignored `config/warm-window` file opts this home into end
 With the file absent, workers stay up as before.
 
 The file may be empty, or hold these `key=value` lines.
-A value that is not a whole number reads as its default.
+A number that is not a whole number reads as its default.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `window_minutes` | `10` | How long a ship or scout worker that reported `done:` stays up with no new status line, steer, or busy turn. |
-| `quota_percent` | `80` | The used share of Claude's five-hour or weekly window at which every live Claude ship and scout writes its handoff note and stops. |
+| `note_context_tokens` | `80000` | A worker is asked to write its own note only when its last request held more than this. |
+| `cache_minutes` | `55` | Idle time after which a worker waiting on firstmate, and over `note_context_tokens`, writes its note before its prompt cache expires. |
+| `quota_percent` | `80` | The used share of Claude's five-hour or weekly window at which every live Claude ship and scout is stopped. |
+| `note_words` | `1500` | Longest handoff note; the rest is cut. |
 | `quota_axi` | `quota-axi` on `PATH` | Absolute path of `quota-axi`, for a supervisor whose `PATH` lacks it; a read that cannot run is reported once. |
 
 Inside the window, `bin/fm-send.sh` reaches the live session as usual.
-After it, the worker writes `data/<id>/handoff.md` and its session is ended; its task record, endpoint, and local copy stay.
-The next `bin/fm-send.sh` to that task id starts a fresh session from the brief plus that note, then delivers the text.
+A stopped session leaves `data/<id>/handoff.md`; its task record, endpoint, and local copy stay.
+The note is written by firstmate from git and status at no token cost, except when the worker is over `note_context_tokens` and usage or its cache is running out.
+The next `bin/fm-send.sh` to that task id starts a fresh session from the brief plus that note, then delivers the text, so word that follow-up as direction for a worker that remembers nothing else.
 
-[`bin/fm-warm.sh`](../bin/fm-warm.sh) owns the phases, the quota read, which backends and harnesses take part, and what happens when a worker writes no note or quota cannot be read.
+[`bin/fm-warm.sh`](../bin/fm-warm.sh) owns the phases, who writes the note, the quota read, which backends and harnesses take part, and what happens when data cannot be read.
 The watcher drives it, so nothing closes while no watcher is running.
 The file is inherited by secondmate homes.
 

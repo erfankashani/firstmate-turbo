@@ -1629,9 +1629,13 @@ fi
 # `unknown` with the resolution note as `doing`. map_log_state is the single owner of
 # the verb->state mapping (including the configurable paused verb), so reusing its
 # `unknown` verdict as the "not a state" test needs no second verb list here.
-# A session the warm window ended is not working, whatever its last report said.
-if [ "$WARM_ENDED" = 1 ] && [ "$LOG_VERB" != 'done' ]; then
-  emit paused warm-window "session ended to save tokens; a follow-up through fm-send starts fresh from data/$ID/handoff.md"
+# A session the warm window ended mid-task is not working, whatever its last
+# report said. A report that is done or waits on firstmate keeps its own reading.
+if [ "$WARM_ENDED" = 1 ]; then
+  case "$LOG_VERB" in
+    'done'|needs-decision|blocked|failed) ;;
+    *) emit paused warm-window "session ended to save tokens; a follow-up through fm-send starts fresh from data/$ID/handoff.md" ;;
+  esac
 fi
 if [ -n "$LOG_VERB" ]; then
   if [ "$LOG_VERB" = "done" ]; then
