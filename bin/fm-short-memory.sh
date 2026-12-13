@@ -126,11 +126,23 @@ The next session starts from the session-start digest plus this note, and checks
 }
 
 handoff() {
-  local now lost
+  local now lost check
   [ -f "$PENDING" ] || return 0
+  now=$(fm_short_memory_open_items)
+  lost=$(LC_ALL=C comm -23 "$BEFORE" <(printf '%s\n' "$now") 2>/dev/null)
+  if [ -z "$lost" ]; then
+    check='Open-items check: all of them are still recorded.'
+    fm_short_memory_log "open-items"$'\t'"match"
+  else
+    check="Open-items check: NOT STILL RECORDED - verify each and tell the captain what still needs them:"$'\n'"$lost"
+    fm_short_memory_log "open-items"$'\t'"lost: $(printf '%s' "$lost" | tr '\t\n' ' ;')"
+  fi
+  # The check leads: a long start digest reaches the model as its head only.
   cat <<EOF
 The previous conversation was cleared after an idle period (config/short-memory).
 Check current state (the drain, task state, the backlog) before acting on anything below.
+
+$check
 
 Its handoff note:
 $(head -n 60 "$NOTE" 2>/dev/null)
@@ -143,15 +155,6 @@ Full earlier transcript: $(cat "$PENDING")
 Open items recorded before the clear:
 $(cat "$BEFORE" 2>/dev/null)
 EOF
-  now=$(fm_short_memory_open_items)
-  lost=$(LC_ALL=C comm -23 "$BEFORE" <(printf '%s\n' "$now") 2>/dev/null)
-  if [ -z "$lost" ]; then
-    printf '\nOpen-items check: all of them are still recorded.\n'
-    fm_short_memory_log "open-items"$'\t'"match"
-  else
-    printf '\nOpen-items check: NOT STILL RECORDED - verify each and tell the captain what still needs them:\n%s\n' "$lost"
-    fm_short_memory_log "open-items"$'\t'"lost: $(printf '%s' "$lost" | tr '\t\n' ' ;')"
-  fi
   rm -f "$PENDING"
 }
 

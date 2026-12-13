@@ -212,6 +212,8 @@ test_reset_logs_a_loss() {
   out=$(handoff)
   assert_contains "$out" "NOT STILL RECORDED" "loss notice"
   assert_contains "$out" $'decision\tdemo:fmt' "lost item"
+  # The hook preview keeps only the digest's head, so the loss leads the section.
+  assert_contains "${out%%Its handoff note:*}" "NOT STILL RECORDED" "loss notice comes first"
   assert_contains "$(cat "$STATE/.short-memory.log")" $'open-items\tlost: decision demo:fmt' "loss log"
   pass "short memory: an open item missing after the clear is listed and logged"
 }

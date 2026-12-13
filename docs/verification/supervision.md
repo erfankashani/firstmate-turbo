@@ -998,6 +998,20 @@ tests/fm-supervision-host-hook.test.sh
 tests/fm-backend-herdr.test.sh
 ```
 
+### Short-memory fresh session on Claude
+
+Verified on 2026-12-13 with Claude Code 2.1.346 (Sonnet) on macOS under tmux 3.8, in a `bin/fm-live-lab.sh up --harness claude --worker` lab with `config/short-memory` set to `fresh=on`, `idle-seconds=60`, `min-context-tokens=1000`.
+The parked host started the reset, main wrote the handoff note without a permission prompt, the reset driver outlived the handoff turn, and after `/clear` the next worker event woke the new conversation with no typed input.
+`state/.short-memory.log` recorded:
+
+```text
+reset	cleared with 3 open item(s) recorded
+open-items	match
+```
+
+The new conversation received the start digest as a saved file with a 2 KB preview and read the whole file first.
+No automated live guard covers this; rerun those lab steps after a Claude Code upgrade.
+
 ## Wedge-alarm channels
 
 The two real notification channels were bounded manually on 2026-07-10 on macOS 26.5.2 with Herdr 0.7.3.
