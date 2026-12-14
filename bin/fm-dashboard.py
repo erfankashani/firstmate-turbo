@@ -12,6 +12,7 @@ snapshot, usage logs) is refreshed in the background only while a page polls.
 import argparse
 import collections
 import concurrent.futures
+import functools
 import glob
 import http.server
 import json
@@ -127,6 +128,28 @@ def home_labels(homes):
             label = "%s/%s" % (os.path.basename(os.path.dirname(path)), label)
         labels[path] = label
     return labels
+
+
+# A forge remote (scheme://host/... or host:path), not a local path or file:.
+FORGE_URL = re.compile(r"(?!file:)(?:[a-z+]+://|[^/:]{2,}:)(.+)")
+
+
+@functools.lru_cache(maxsize=None)
+def origin_repo(clone):
+    done = subprocess.run(["git", "-C", clone, "remote", "get-url", "origin"], capture_output=True, text=True)
+    m = FORGE_URL.match(done.stdout.strip())
+    return re.sub(r"\.git$", "", m[1].rstrip("/").rsplit("/", 1)[-1]) if m else None
+
+
+def repo_name(clone):
+    """A project's one identity: its forge repo, else the clone's directory name."""
+    # The .git test stops git from answering for an enclosing repository.
+    found = origin_repo(clone) if os.path.exists(os.path.join(clone, ".git")) else None
+    return found or os.path.basename(clone)
+
+
+def home_repo(home, name):
+    return repo_name(os.path.join(home, "projects", name)) if name else name
 
 
 # ---------------------------------------------------------------- fleet snapshot (slow)
@@ -272,7 +295,7 @@ def workers(home, label, snap):
             steps_review, run_status = pipeline(project, meta["branch"], spawned or 0)
         verb, note, note_at = last_status(os.path.join(home, "state", task + ".status"))
         out.append({
-            "home": label, "task": task, "project": os.path.basename(project) or meta.get("kind") or "unknown",
+            "home": label, "task": task, "project": repo_name(project) if project else meta.get("kind") or "unknown",
             "title": (known.get("backlog") or {}).get("title"), "kind": meta.get("kind"),
             "model": meta.get("model"), "spawned_at": spawned,
             "state": cur.get("state"), "source": cur.get("source"), "detail": cur.get("detail"),
@@ -284,7 +307,7 @@ def workers(home, label, snap):
     return out
 
 
-def holds(label, snap):
+def holds(home, label, snap):
     if not snap:
         return []
     prs = {t.get("id"): (t.get("pr") or {}).get("url") for t in snap.get("tasks") or []}
@@ -293,7 +316,7 @@ def holds(label, snap):
         if not r.get("hold_bucket"):
             continue
         out.append({"home": label, "id": r.get("id"), "title": r.get("title") or r.get("id"),
-                    "project": r.get("repo") or "unknown", "reason": r.get("hold_reason") or "",
+                    "project": home_repo(home, r.get("repo")) or "unknown", "reason": r.get("hold_reason") or "",
                     "bucket": r["hold_bucket"], "days": r.get("hold_age_days"),
                     "pr": r.get("pr_url") or prs.get(r.get("id")),
                     "blocked_by": ", ".join(r.get("unresolved_blocker_ids") or []), "until": r.get("hold_until")})
@@ -491,7 +514,8 @@ def aggregate(calls, since, labels):
     for ts, source, model, counts, usd in calls:
         if since is None or ts < since or source["home"] is None:
             continue
-        key = (labels[source["home"]], source["role"], source["task"], model, source["project"])
+        key = (labels[source["home"]], source["role"], source["task"], model,
+               home_repo(source["home"], source["project"]))
         row = rows.get(key)
         if row is None:
             row = rows[key] = dict(zip(("home", "role", "task", "model", "project"), key),
@@ -527,7 +551,7 @@ class Dashboard:
         for home in homes:
             snap = self.snapshots.data.get(home)
             cards += workers(home, labels[home], snap)
-            held += holds(labels[home], snap)
+            held += holds(home, labels[home], snap)
             if home in self.snapshots.errors:
                 errors.append("%s home: state read failed (%s)" % (labels[home], self.snapshots.errors[home]))
         usage = self.usage.get()

@@ -203,6 +203,30 @@ test_usage() {
   pass "dashboard: usage is attributed and priced per call"
 }
 
+# The same clone name in two homes can be two repos: each item goes under its own.
+test_projects_are_named_by_repo() {
+  local json
+  git init -q "$MAIN/projects/app"
+  git -C "$MAIN/projects/app" remote add origin https://github.com/a/app.git
+  git init -q "$TURBO/projects/app"
+  git -C "$TURBO/projects/app" remote add origin git@github.com:a/app-turbo.git
+  git init -q "$MATE/projects/app"
+  git -C "$MATE/projects/app" remote add origin "$TMP_ROOT/local/elsewhere.git"
+  printf '## Queued\n- [ ] turbo-call - Turbo merge (repo: app) (kind: captain) (since 2026-01-01) (hold: decide it) (hold-kind: captain)\n' \
+    > "$TURBO/data/backlog.md"
+  FM_HOME="$MAIN" "$DASH" stop >/dev/null || fail "stop failed"
+  FM_HOME="$MAIN" "$DASH" start --no-open >/dev/null || fail "restart failed"
+  json=$(wait_for_state) || fail "no state after restart"
+  check "$json" '[.workers[] | select(.task != "bare") | {(.task): .project}] | add
+    == {"ship-task": "app", "side-task": "app-turbo", "mate-task": "app"}' \
+    "workers go under their forge repo, or the clone name without one"
+  check "$json" '[.holds[] | {(.id): .project}] | add == {"call-me": "app", "turbo-call": "app-turbo"}' \
+    "holds go under their forge repo"
+  check "$json" '[.usage.session.rows[] | select(.task == "side-task") | .project] == ["app-turbo"]' \
+    "usage goes under the same repo, so its chip is not empty"
+  pass "dashboard: one repo is one project name across homes"
+}
+
 test_transient_unknown_keeps_last_state() {
   python3 - "$ROOT/bin/fm-dashboard.py" <<'PY' || fail "transient unknown handling"
 import importlib.util, sys
@@ -230,5 +254,6 @@ write_fixture
 test_lifecycle_and_request_guards
 test_workers_and_holds
 test_usage
+test_projects_are_named_by_repo
 test_transient_unknown_keeps_last_state
 test_stop
