@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Env overrides stay in their subshells on purpose, and every $! is read in the shell that started the job.
+# shellcheck disable=SC2030,SC2031
 # tests/fm-watch-triage.test.sh - the always-on wake triage built into
 # bin/fm-watch.sh and the shared classifier (bin/fm-classify-lib.sh). The watcher
 # now absorbs the benign majority of wakes in bash and exits ONLY on an actionable
