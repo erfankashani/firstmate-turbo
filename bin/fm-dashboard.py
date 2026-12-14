@@ -1,0 +1,595 @@
+#!/usr/bin/env python3
+"""Read-only local web dashboard: workers, captain holds and token usage.
+
+Started by bin/fm-dashboard.sh. Serves bin/fm-dashboard.html and /api/state on
+127.0.0.1 only. It never writes into a firstmate home, never signals a process
+and never calls a model.
+
+Homes shown: FM_HOME, the paths in its gitignored config/dashboard-homes, and its
+registered local secondmates (from the fleet snapshot). Slow data (fleet
+snapshot, usage logs) is refreshed in the background only while a page polls.
+"""
+import argparse
+import collections
+import concurrent.futures
+import glob
+import http.server
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+BIN = os.path.join(ROOT, "bin")
+USER_HOME = os.path.expanduser("~")
+SNAPSHOT_TTL, USAGE_TTL = 60, 5
+WEEK = 7 * 86400
+
+# API list prices in $/MTok: input, output, cache read. Cache writes cost 1.25x
+# input (5 min) or 2x input (1 h). Exact model ids only: an unknown model is
+# "unpriced", never priced as a neighbour.
+PRICES = {
+    "claude-fable-5-2": (8, 40, 0.20),
+    "claude-opus-5-5": (4, 20, 0.20),
+    "claude-opus-5": (5, 25, 0.50),
+    "claude-sonnet-5-5": (2, 10, 0.10),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01),
+}
+# Models whose prompts above this many tokens cost this many times more.
+LONG_PROMPT = {"claude-haiku-5-5": (100000, 5)}
+
+
+def price(model, inp, out, read, write5, write1):
+    """Dollars for one call, or None when the model has no list price."""
+    name = re.sub(r"(-\d{8})?(\[1m\])?$", "", model or "")
+    rates = PRICES.get(name)
+    if not rates:
+        return None
+    usd = (inp * rates[0] + out * rates[1] + read * rates[2]
+           + write5 * rates[0] * 1.25 + write1 * rates[0] * 2) / 1e6
+    limit, factor = LONG_PROMPT.get(name, (0, 1))
+    return usd * factor if limit and inp + read + write5 + write1 > limit else usd
+
+
+def read_text(path, tail=None):
+    try:
+        with open(path, "rb") as f:
+            if tail:
+                f.seek(max(0, os.fstat(f.fileno()).st_size - tail))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def config_lines(home, name, config=None):
+    path = os.path.join(config or os.path.join(home, "config"), name)
+    return [s for s in (line.strip() for line in read_text(path).splitlines())
+            if s and not s.startswith("#")]
+
+
+class Cached:
+    """Last result of a slow function, refreshed in the background when asked."""
+
+    def __init__(self, fn, ttl):
+        self.fn, self.ttl = fn, ttl
+        self.value, self.at, self.running, self.error = None, 0, False, None
+        self.lock = threading.Lock()
+
+    def get(self):
+        with self.lock:
+            if not self.running and time.time() - self.at >= self.ttl:
+                self.running = True
+                threading.Thread(target=self._run, daemon=True).start()
+        return self.value
+
+    def _run(self):
+        try:
+            self.value, self.error = self.fn(), None
+        except Exception as e:  # keep the last value and show the failure
+            self.error = "%s: %s" % (type(e).__name__, e)
+            print(self.error, file=sys.stderr, flush=True)
+        finally:
+            self.at, self.running = time.time(), False
+
+
+# ---------------------------------------------------------------- homes
+
+class Homes:
+    def __init__(self, main):
+        self.main = os.path.realpath(main)
+        self.config = os.environ.get("FM_CONFIG_OVERRIDE")
+        self.secondmates = []
+
+    def configured(self):
+        out = [self.main]
+        for line in config_lines(self.main, "dashboard-homes", self.config):
+            out.append(os.path.realpath(os.path.expanduser(line)))
+        return out
+
+    def all(self):
+        """Existing homes, then the configured paths that are not one."""
+        paths = dict.fromkeys(self.configured() + self.secondmates)
+        good = [p for p in paths if p == self.main or os.path.isdir(os.path.join(p, "state"))]
+        return good, [p for p in paths if p not in good]
+
+
+def home_labels(homes):
+    labels = {}
+    for path in homes:
+        name = os.path.basename(path)
+        label = "main" if name == "firstmate" else re.sub(r"^firstmate-", "", name)
+        if label in labels.values():
+            label = "%s/%s" % (os.path.basename(os.path.dirname(path)), label)
+        labels[path] = label
+    return labels
+
+
+# ---------------------------------------------------------------- fleet snapshot (slow)
+
+def run_snapshot(home):
+    env = {k: v for k, v in os.environ.items() if not re.match(
+        r"FM_(ROOT|STATE|DATA|CONFIG|PROJECTS)_OVERRIDE$", k)}
+    env["FM_HOME"] = home
+    done = subprocess.run(["bash", os.path.join(BIN, "fm-fleet-snapshot.sh"), "--json"],
+                          env=env, capture_output=True, timeout=150)
+    if done.returncode != 0:
+        lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError(lines[-1] if lines else "exit %d" % done.returncode)
+    return json.loads(done.stdout)
+
+
+class Snapshots:
+    def __init__(self, homes):
+        self.homes = homes
+        self.data, self.errors, self.states = {}, {}, {}
+
+    def _one(self, home):
+        try:
+            snap = run_snapshot(home)
+        except Exception as e:
+            self.errors[home] = str(e)[:200]
+            return
+        self.errors.pop(home, None)
+        for task in snap.get("tasks") or []:
+            self.steady(home, task)
+        self.data[home] = snap
+
+    def steady(self, home, task):
+        """Keep the last known state for one cycle when a read comes back unknown."""
+        key = (home, task.get("id"), task.get("spawn_gen"))
+        cur = task.get("current_state") or {}
+        last = self.states.get(key)
+        if cur.get("state") == "unknown" and last and last[0].get("state") != "unknown" and not last[1]:
+            kept = dict(last[0], detail="last known state; latest read: %s" % cur.get("detail"))
+            task["current_state"] = kept
+            self.states[key] = (kept, True)
+        else:
+            self.states[key] = (cur, False)
+
+    def collect(self):
+        self._one(self.homes.main)
+        records = (self.data.get(self.homes.main, {}).get("secondmate_current") or {}).get("records") or []
+        self.homes.secondmates = [os.path.realpath(r["home"]) for r in records
+                                  if r.get("home") and not r.get("remote")]
+        others = [h for h in self.homes.all()[0] if h != self.homes.main]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(self._one, others))
+        return time.time()
+
+
+# ---------------------------------------------------------------- fleet files (fast)
+
+def pipeline_dbs():
+    roots = [os.environ.get("NM_HOME"), os.path.join(USER_HOME, ".no-mistakes"),
+             os.path.join(USER_HOME, ".firstmate-lean", "no-mistakes")]
+    paths = [os.path.join(os.path.realpath(r), "state.sqlite") for r in roots if r]
+    return [p for p in dict.fromkeys(paths) if os.path.exists(p)]
+
+
+def db_rows(path, sql, args=()):
+    try:
+        db = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=1)
+        try:
+            return db.execute(sql, args).fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return []
+
+
+def pipeline(project, branch, since):
+    """Review steps of the newest run for this task's branch, if it has one."""
+    best = None
+    for db in pipeline_dbs():
+        rows = db_rows(db, "select runs.created_at, runs.id, runs.status from runs join repos on repos.id = repo_id "
+                           "where branch = ? and working_path = ? and runs.created_at >= ? "
+                           "order by runs.created_at desc limit 1", (branch, project, since - 60))
+        if rows and (not best or rows[0][0] > best[0][0]):
+            best = (rows[0], db)
+    if not best:
+        return [], None
+    (_, run_id, status), db = best
+    steps = db_rows(db, "select step_name, status from step_results where run_id = ? order by step_order", (run_id,))
+    return [{"n": n, "s": s} for n, s in steps], status
+
+
+def progress_steps(path):
+    steps = []
+    for line in read_text(path).splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 2 or parts[0] not in ("pending", "running", "done", "fail"):
+            continue
+        rest = parts[2] if len(parts) > 2 else ""
+        count = re.match(r"(\d+)/(\d+)\s*", rest)
+        steps.append({"s": parts[0], "n": parts[1], "d": int(count[1]) if count else 0,
+                      "t": int(count[2]) if count else 0, "about": rest[count.end():] if count else rest})
+    return steps
+
+
+STATUS_LINE = re.compile(r"^([a-z][a-z-]*)((?:\s*\[[^\]]*\])*)\s*:\s*(.*)$")
+PR_URL = re.compile(r"(?:\bPRs?\s+)?https://[^\s]+?/(?:pull|merge_requests)/(\d+)")
+
+
+def last_status(path):
+    for line in reversed(read_text(path, tail=8192).splitlines()):
+        m = STATUS_LINE.match(line.strip())
+        if m:
+            at = re.search(r"\[at=(\d+)\]", m[2])
+            return m[1], PR_URL.sub(r"PR #\1", m[3]), int(at[1]) if at else None
+    return "", "", None
+
+
+def read_meta(path):
+    meta = {}
+    for line in read_text(path).splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            meta[key] = value
+    return meta
+
+
+def workers(home, label, snap):
+    tasks = {t.get("id"): t for t in (snap or {}).get("tasks") or []}
+    out = []
+    for path in sorted(glob.glob(os.path.join(glob.escape(home), "state", "*.meta"))):
+        task = os.path.basename(path)[:-5]
+        meta = read_meta(path)
+        known = tasks.get(task) or {}
+        # A snapshot taken before a relaunch describes the earlier worker.
+        if (known.get("spawn_gen") or None) != (meta.get("spawn_gen") or None):
+            known = {}
+        cur = known.get("current_state") or {}
+        spawned = re.match(r"s(\d+)\.", meta.get("spawn_gen", ""))
+        spawned = int(spawned[1]) if spawned else None
+        project = meta.get("project", "").rstrip("/")
+        steps_review, run_status = [], None
+        if project and meta.get("branch"):
+            steps_review, run_status = pipeline(project, meta["branch"], spawned or 0)
+        verb, note, note_at = last_status(os.path.join(home, "state", task + ".status"))
+        out.append({
+            "home": label, "task": task, "project": os.path.basename(project) or meta.get("kind") or "unknown",
+            "title": (known.get("backlog") or {}).get("title"), "kind": meta.get("kind"),
+            "model": meta.get("model"), "spawned_at": spawned,
+            "state": cur.get("state"), "source": cur.get("source"), "detail": cur.get("detail"),
+            "verb": verb, "note": note, "note_at": note_at,
+            "steps": progress_steps(os.path.join(home, "data", task, "progress")),
+            "pipe": steps_review, "run_status": run_status,
+            "pr": meta.get("pr") or (known.get("pr") or {}).get("url"),
+        })
+    return out
+
+
+def holds(label, snap):
+    if not snap:
+        return []
+    prs = {t.get("id"): (t.get("pr") or {}).get("url") for t in snap.get("tasks") or []}
+    out = []
+    for r in (snap.get("backlog") or {}).get("records") or []:
+        if not r.get("hold_bucket"):
+            continue
+        out.append({"home": label, "id": r.get("id"), "title": r.get("title") or r.get("id"),
+                    "project": r.get("repo") or "unknown", "reason": r.get("hold_reason") or "",
+                    "bucket": r["hold_bucket"], "days": r.get("hold_age_days"),
+                    "pr": r.get("pr_url") or prs.get(r.get("id")),
+                    "blocked_by": ", ".join(r.get("unresolved_blocker_ids") or []), "until": r.get("hold_until")})
+    return out
+
+
+# ---------------------------------------------------------------- usage
+
+def encode_dir(path):
+    """How Claude Code names a project directory after its working directory."""
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def stamp(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+
+
+class Usage:
+    """Token counts per model call, read incrementally from local session logs."""
+
+    def __init__(self, homes):
+        self.homes = homes
+        self.known = None
+
+    def reset(self, known):
+        self.known = known
+        self.offsets, self.sources, self.calls = {}, {}, {}
+        alternatives = "|".join(re.escape(h) for h in sorted(known, key=len, reverse=True))
+        self.task_path = re.compile(r"(%s)/state/([a-z0-9][a-z0-9-]*)\.(?:inbox|status|meta)" % alternatives)
+
+    def claude_roots(self):
+        roots = [os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(USER_HOME, ".claude"),
+                 os.path.join(USER_HOME, ".claude")]
+        for home in self.known:
+            for name in ("claude-account", "claude-accounts"):
+                roots += [r for r in config_lines(home, name) if os.path.isabs(r)]
+        return dict.fromkeys(os.path.realpath(r) for r in roots)
+
+    def review_source(self, run_id):
+        for db in pipeline_dbs():
+            for branch, path in db_rows(db, "select branch, working_path from runs join repos "
+                                            "on repos.id = repo_id where runs.id = ?", (run_id,)):
+                for home in self.known:
+                    if os.path.realpath(path).startswith(home + os.sep):
+                        return {"home": home, "role": "review pipeline", "task": branch.split("/", 1)[-1],
+                                "project": os.path.basename(path)}
+        return None
+
+    def claude_source(self, root, path):
+        """Who wrote this log: {home, role, task, project}, or None for someone else."""
+        if path in self.sources:
+            return self.sources[path]
+        parts = os.path.relpath(path, os.path.join(root, "projects")).split(os.sep)
+        folder, source = parts[0], None
+        mains = {encode_dir(h): h for h in self.known}
+        if "subagents" in parts:
+            parent = os.path.join(root, "projects", folder, parts[1] + ".jsonl")
+            source = self.claude_source(root, parent)
+            if source and source["home"] is None and parent not in self.offsets:
+                self.read_log(parent, source, time.time())  # only to learn its task
+        elif folder in mains:
+            source = {"home": mains[folder], "role": "first mate", "task": None, "project": None}
+        elif "-no-mistakes-worktrees-" in folder:
+            source = self.review_source(folder.rsplit("-", 1)[-1])
+        elif "-treehouse-" in folder:
+            source = {"home": None, "role": "worker", "task": None, "project": None}
+        if source:
+            self.sources[path] = source
+        return source
+
+    def pi_source(self, path):
+        if path not in self.sources:
+            try:
+                with open(path, errors="replace") as f:
+                    cwd = json.loads(f.readline()).get("cwd") or ""
+            except (OSError, ValueError):
+                return None
+            real = os.path.realpath(cwd) if cwd else ""
+            source = None
+            if real in self.known:
+                source = {"home": real, "role": "first mate", "task": None, "project": None}
+            elif "/no-mistakes/worktrees/" in cwd or "/.no-mistakes/worktrees/" in cwd:
+                source = self.review_source(os.path.basename(cwd))
+            elif "/.treehouse/" in cwd:
+                source = {"home": None, "role": "worker", "task": None, "project": os.path.basename(cwd)}
+            if not source:
+                return None
+            self.sources[path] = source
+        return self.sources[path]
+
+    def read_log(self, path, source, since, pi=False):
+        """Parse the complete lines appended since the last read."""
+        try:
+            with open(path, "rb") as f:
+                offset = self.offsets.get(path, 0)
+                if os.fstat(f.fileno()).st_size < offset:
+                    offset = 0
+                f.seek(offset)
+                chunk = f.read()
+        except OSError:
+            return
+        end = chunk.rfind(b"\n") + 1
+        self.offsets[path] = offset + end
+        marker = '"role":"assistant"' if pi else '"type":"assistant"'
+        for line in chunk[:end].decode("utf-8", "replace").split("\n"):
+            if source["role"] == "worker" and source["task"] is None:
+                m = self.task_path.search(line)
+                if m:
+                    source["home"], source["task"] = m[1], m[2]
+            if marker not in line:
+                continue
+            try:
+                record = json.loads(line)
+                self.add_call(path, record, source, since, pi)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue  # a record shape this reader does not know
+
+    def add_call(self, path, record, source, since, pi):
+        message = record.get("message") or {}
+        usage = message.get("usage")
+        if not usage or message.get("model") == "<synthetic>":
+            return
+        if source["project"] is None and source["role"] == "worker" and record.get("cwd"):
+            source["project"] = os.path.basename(record["cwd"])
+        ts = stamp(record["timestamp"])
+        if ts < since:
+            return
+        if pi:
+            key = (path, record.get("id"))
+            write1 = usage.get("cacheWrite1h") or 0
+            counts = (usage.get("input") or 0, usage.get("output") or 0, usage.get("cacheRead") or 0,
+                      (usage.get("cacheWrite") or 0) - write1, write1)
+            logged = (usage.get("cost") or {}).get("total")
+        else:
+            key = (message.get("id"), record.get("requestId"))
+            split = usage.get("cache_creation") or {}
+            counts = (usage.get("input_tokens") or 0, usage.get("output_tokens") or 0,
+                      usage.get("cache_read_input_tokens") or 0,
+                      split.get("ephemeral_5m_input_tokens", 0) if split
+                      else usage.get("cache_creation_input_tokens") or 0,
+                      split.get("ephemeral_1h_input_tokens", 0) if split else 0)
+            logged = record.get("costUSD")
+        if not any(counts):
+            return
+        usd = price(message.get("model"), *counts)
+        if usd is None and logged:
+            usd = logged
+        self.calls[key] = (ts, source, message.get("model") or "unknown", counts, usd)
+
+    def scan(self, since):
+        for root in self.claude_roots():
+            base = os.path.join(glob.escape(root), "projects", "*")
+            files = glob.glob(os.path.join(base, "*.jsonl"))
+            files += glob.glob(os.path.join(base, "*", "subagents", "**", "*.jsonl"), recursive=True)
+            for path in files:
+                if not self.fresh(path, since):
+                    continue
+                source = self.claude_source(root, path)
+                if source:
+                    self.read_log(path, source, since)
+        agent = os.environ.get("PI_CODING_AGENT_DIR") or os.path.join(USER_HOME, ".pi", "agent")
+        for path in glob.glob(os.path.join(glob.escape(agent), "sessions", "*", "*.jsonl")):
+            if self.fresh(path, since):
+                source = self.pi_source(path)
+                if source:
+                    self.read_log(path, source, since, pi=True)
+
+    def fresh(self, path, since):
+        try:
+            st = os.stat(path)
+        except OSError:
+            return False
+        return st.st_mtime >= since and st.st_size != self.offsets.get(path)
+
+    def collect(self):
+        homes = self.homes.all()[0]
+        if homes != self.known:
+            self.reset(homes)
+        now = time.time()
+        try:
+            session = os.stat(os.path.join(self.homes.main, "state", ".lock")).st_mtime
+        except OSError:
+            session = None
+        since = {"session": session, "today": datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp(),
+                 "5h": now - 5 * 3600, "7d": now - WEEK}
+        floor = min(t for t in since.values() if t is not None)
+        self.scan(floor)
+        self.calls = {k: v for k, v in self.calls.items() if v[0] >= floor}
+        labels = home_labels(homes)
+        return {name: aggregate(self.calls.values(), start, labels) for name, start in since.items()}
+
+
+def aggregate(calls, since, labels):
+    rows, unpriced = {}, collections.Counter()
+    for ts, source, model, counts, usd in calls:
+        if since is None or ts < since or source["home"] is None:
+            continue
+        key = (labels[source["home"]], source["role"], source["task"], model, source["project"])
+        row = rows.get(key)
+        if row is None:
+            row = rows[key] = dict(zip(("home", "role", "task", "model", "project"), key),
+                                   calls=0, inp=0, out=0, read=0, write=0, usd=0.0, unpriced=0)
+        row["calls"] += 1
+        row["inp"] += counts[0]
+        row["out"] += counts[1]
+        row["read"] += counts[2]
+        row["write"] += counts[3] + counts[4]
+        if usd is None:
+            row["unpriced"] += 1
+            unpriced[model] += 1
+        else:
+            row["usd"] += usd
+    return {"since": since, "rows": list(rows.values()), "unpriced": dict(unpriced)}
+
+
+# ---------------------------------------------------------------- server
+
+class Dashboard:
+    def __init__(self, main):
+        self.homes = Homes(main)
+        self.snapshots = Snapshots(self.homes)
+        self.snapshot = Cached(self.snapshots.collect, SNAPSHOT_TTL)
+        self.usage = Cached(Usage(self.homes).collect, USAGE_TTL)
+
+    def state(self):
+        snapshot_at = self.snapshot.get()
+        homes, missing = self.homes.all()
+        labels = home_labels(homes)
+        errors = ["%s is not a firstmate home" % p for p in missing]
+        cards, held = [], []
+        for home in homes:
+            snap = self.snapshots.data.get(home)
+            cards += workers(home, labels[home], snap)
+            held += holds(labels[home], snap)
+            if home in self.snapshots.errors:
+                errors.append("%s home: state read failed (%s)" % (labels[home], self.snapshots.errors[home]))
+        usage = self.usage.get()
+        for cached in (self.snapshot, self.usage):
+            if cached.error:
+                errors.append(cached.error)
+        return {"now": time.time(), "snapshot_at": snapshot_at, "homes": [labels[h] for h in homes],
+                "unread_homes": [labels[h] for h in homes if h not in self.snapshots.data],
+                "workers": cards, "holds": held, "usage": usage, "errors": errors}
+
+
+def make_handler(dashboard, hosts):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            # A foreign Host means another web page reached us through DNS rebinding.
+            if self.headers.get("Host") not in hosts:
+                return self.reply(403, "text/plain", "forbidden host\n")
+            path = self.path.split("?", 1)[0]
+            if path == "/":
+                return self.reply(200, "text/html", read_text(os.path.join(BIN, "fm-dashboard.html")))
+            if path == "/api/state":
+                return self.reply(200, "application/json", json.dumps(dashboard.state()))
+            if path == "/api/ping":
+                return self.reply(200, "text/plain", "firstmate-dashboard %d %s\n" % (os.getpid(), dashboard.homes.main))
+            return self.reply(404, "text/plain", "not found\n")
+
+        def reply(self, code, kind, body):
+            data = body.encode("utf-8", "replace")
+            self.send_response(code)
+            self.send_header("Content-Type", kind + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
+                             "style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Serve the firstmate dashboard on 127.0.0.1.")
+    parser.add_argument("--port", type=int, default=8770)
+    parser.add_argument("--detach", action="store_true", help="leave the caller's process group")
+    args = parser.parse_args()
+    if args.detach:
+        try:
+            os.setsid()
+        except OSError:
+            pass
+    dashboard = Dashboard(os.environ.get("FM_HOME") or ROOT)
+    hosts = {"127.0.0.1:%d" % args.port, "localhost:%d" % args.port}
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(dashboard, hosts))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

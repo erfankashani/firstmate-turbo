@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Firstmate dashboard</title>
+<link rel="icon" href="data:,">
+<style>
+:root{
+  --bg:#0f1011; --panel:#17191b; --card:#1d2023; --line:#2b2f33; --track:#2f3438;
+  --text:#e6e8ea; --mute:#9aa1a8; --dim:#818991; --accent:#6cb6ff;
+  --ok:#5cc98a; --wait:#e5a84b; --bad:#f07070; --info:#6cb6ff;
+}
+*{box-sizing:border-box}
+html{background:var(--bg);color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+h2{font-size:18px;margin:0;letter-spacing:-.01em}
+p{margin:4px 0}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+.mute{color:var(--mute)}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+.app{display:grid;grid-template-columns:208px minmax(0,1fr);max-width:1240px;min-height:calc(100vh - 32px);margin:16px auto;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.side{border-right:1px solid var(--line);border-radius:12px 0 0 12px;background:#131416}
+.menu{position:sticky;top:0;max-height:100vh;min-height:min(100%,calc(100vh - 34px));padding:16px 8px;display:flex;flex-direction:column;gap:4px}
+.brand{font-weight:600;padding:0 8px 12px}
+.nav{display:flex;justify-content:space-between;align-items:center;gap:8px;background:none;border:0;border-radius:6px;padding:8px;text-align:left;color:var(--mute)}
+.nav:hover{background:var(--card);color:var(--text)}
+.nav[aria-current="page"]{background:var(--card);color:var(--text);box-shadow:inset 2px 0 0 var(--accent)}
+.nav .n{font-size:12px;color:var(--dim)}
+.nav .n.hot:not(:empty){background:var(--wait);color:#111;border-radius:99px;padding:0 7px;font-weight:600}
+.side footer{margin-top:auto;padding:8px;font-size:12px;color:var(--dim)}
+.main{padding:20px 24px 24px;min-width:0}
+.head{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;margin-bottom:12px}
+.chips,.seg{display:flex;flex-wrap:wrap;gap:6px}
+.chips{margin:0 0 16px}
+.chip{background:none;border:1px solid var(--line);border-radius:99px;padding:3px 11px;font-size:13px;color:var(--mute)}
+.chip[aria-pressed="true"]{border-color:var(--accent);color:var(--text);background:rgba(108,182,255,.12)}
+.seg{gap:0;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{background:none;border:0;padding:4px 12px;font-size:13px;color:var(--mute)}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button[aria-pressed="true"]{background:var(--card);color:var(--text)}
+.seg button:focus-visible{outline-offset:-2px}
+.alert{border:1px solid var(--wait);border-radius:8px;padding:8px 12px;margin:0 0 16px;font-size:13px;overflow-wrap:anywhere}
+
+.group{font-size:12px;color:var(--dim);margin:20px 0 8px}
+.group:first-child{margin-top:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.card.quiet{background:none}
+.row{display:flex;justify-content:space-between;gap:8px;align-items:center;min-width:0}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--tone)}
+.pill::before{content:"";width:8px;height:8px;border-radius:99px;background:var(--tone)}
+.name{font-weight:600;font-size:15px;overflow-wrap:anywhere}
+.meta{font-size:12px;color:var(--dim)}
+.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.label{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--mute);margin-bottom:4px}
+.segs{display:flex;gap:3px}
+.segs i{flex:1;height:6px;border-radius:3px;background:var(--track)}
+.segs i.completed,.segs i.done{background:var(--ok)}
+.segs i.running,.segs i.fixing{background:var(--info)}
+.segs i.awaiting_approval{background:var(--wait)}
+.segs i.fail,.segs i.failed{background:var(--bad)}
+.segs i.skipped{background:repeating-linear-gradient(90deg,var(--track) 0 3px,transparent 3px 6px)}
+.counter{height:6px;border-radius:3px;background:var(--track);overflow:hidden;margin-top:4px}
+.counter b{display:block;height:100%;background:var(--info)}
+.foot{margin-top:auto;border-top:1px solid var(--line);padding-top:8px;font-size:12px;color:var(--mute)}
+
+.item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;background:var(--card);border:1px solid var(--line);border-left:3px solid var(--wait);border-radius:8px;padding:12px 16px;margin-bottom:8px}
+.item.later{border-left-color:var(--track);background:none}
+.item .side-info{text-align:right;font-size:12px;color:var(--mute);white-space:nowrap}
+.item .why,.item .title{grid-column:1;overflow-wrap:anywhere}
+.item .side-info{grid-column:2;grid-row:1 / span 3}
+
+.kpis{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(3,minmax(0,1fr));gap:12px;margin-bottom:16px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px}
+.kpi span{font-size:12px;color:var(--mute);display:block}
+.kpi strong{font-size:24px;line-height:1.25;letter-spacing:-.02em}
+.kpi:first-child strong{font-size:38px}
+.tablewrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{font-weight:500;color:var(--dim);font-size:12px;text-align:right;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left;white-space:normal;overflow-wrap:anywhere;min-width:200px}
+tfoot td{font-weight:600;border-bottom:0;border-top:2px solid var(--line)}
+.share{height:4px;border-radius:2px;background:var(--accent);margin-top:4px}
+
+@media (max-width:760px){
+  .app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr;margin:0;border:0;border-radius:0;min-height:100vh}
+  .side{border-right:0;border-bottom:1px solid var(--line);border-radius:0}
+  .menu{position:static;min-height:0;flex-direction:row;flex-wrap:wrap;padding:8px}
+  .brand,.side footer{display:none}
+  .main{padding:16px 12px}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid{grid-template-columns:minmax(0,1fr)}
+  th:first-child,td:first-child{min-width:130px}
+  .item{grid-template-columns:minmax(0,1fr)}
+  .item .side-info{grid-column:1;grid-row:auto;display:flex;flex-wrap:wrap;gap:4px 12px;text-align:left;white-space:normal}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <nav class="side" aria-label="Views"><div class="menu">
+    <div class="brand">Firstmate</div>
+    <button class="nav" data-view="workers">Workers <span class="n" id="n-workers"></span></button>
+    <button class="nav" data-view="waiting">Waiting on you <span class="n hot" id="n-waiting"></span></button>
+    <button class="nav" data-view="usage">Usage <span class="n" id="n-usage"></span></button>
+    <footer>Read-only<br>Refreshes itself<br><span id="updated"></span></footer>
+  </div></nav>
+  <main class="main">
+    <div class="head" id="head"></div>
+    <div class="chips" id="chips" role="group" aria-label="Filter by repo"></div>
+    <div id="alerts"></div>
+    <div id="view"><p class="mute">Loading…</p></div>
+  </main>
+</div>
+
+<script>
+let D = null, lost = false, drawn = '';
+const $ = id => document.getElementById(id);
+// Every record value reaches the page as a text node or an attribute, never as markup.
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) v != null && n.setAttribute(k, v);
+  for (const k of kids.flat()) if (k != null && k !== false && k !== '') n.append(k);
+  return n;
+}
+const state = { view: 'workers', repo: 'All', win: 'session', group: 'Task' };
+const inRepo = x => state.repo === 'All' || x.project === state.repo;
+
+const dur = s => s >= 86400 ? `${Math.floor(s/86400)}d ${Math.floor(s/3600)%24}h` : s >= 3600 ? `${Math.floor(s/3600)}h ${Math.floor(s/60)%60}m` : `${Math.max(0, Math.floor(s/60))}m`;
+const tok = n => n >= 1e9 ? (n/1e9).toFixed(1)+'B' : n >= 1e6 ? (n/1e6).toFixed(1)+'M' : n >= 1e3 ? (n/1e3).toFixed(1)+'k' : String(n);
+const usd = n => '$' + n.toFixed(2);
+const model = m => (m || 'unknown model').replace(/^claude-/, '').replace(/-(\d+)-(\d+)$/, ' $1.$2');
+const sum = (rows, k) => rows.reduce((a, r) => a + (r[k] || 0), 0);
+// A model without a list price is shown as unpriced, never as free.
+const money = rows => { const v = sum(rows, 'usd'), u = sum(rows, 'unpriced'); return !u ? usd(v) : v ? `${usd(v)} + unpriced` : 'unpriced'; };
+const link = url => !/^https:\/\//.test(url) ? url :
+  el('a', {href: url, target: '_blank', rel: 'noopener noreferrer', 'data-k': url}, url.replace(/^.*\/([^/]+)\/(?:-\/)?(?:pull|merge_requests)\/(\d+).*$/, '$1 PR #$2'));
+const clock = t => new Date(t * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false});
+
+const TONE = {working: ['Working', 'ok', 0], paused: ['Waiting on a job', 'wait', 0], blocked: ['Blocked', 'bad', 0],
+  parked: ['Needs first mate', 'bad', 0], 'needs-decision': ['Needs first mate', 'bad', 0], failed: ['Failed', 'bad', 0]};
+function badge(w) {
+  if (!w.state) return ['Checking', 'dim', 0];  // newer than the last state read
+  if (TONE[w.state]) return TONE[w.state];
+  if (w.state === 'done') return [w.pr ? 'PR ready' : 'Done', 'info', 1];
+  return [w.source === 'run-step' ? 'State unclear' : 'Not running', 'dim', 2];
+}
+const STEP = {intent:'checking intent', rebase:'rebasing', review:'reviewing code', test:'testing', document:'updating docs', lint:'linting', push:'pushing', pr:'opening the PR', ci:'watching CI and merge'};
+
+function reviewLabel(w) {
+  const now = w.pipe.find(p => ['running', 'fixing', 'awaiting_approval'].includes(p.s));
+  if (w.run_status === 'running' && now) return `Review: ${now.s === 'awaiting_approval' ? 'waiting for a decision at ' + now.n : STEP[now.n] || now.n}`;
+  if (w.run_status === 'completed') return 'Review finished';
+  const failed = w.pipe.find(p => p.s === 'failed');
+  if (w.run_status === 'failed' && failed) return `Review failed at ${failed.n}`;
+  return `Review: ${String(w.run_status).replace(/_/g, ' ')}`;
+}
+
+function workerCard(w) {
+  const [word, tone, rank] = badge(w);
+  const note = w.note ? w.note[0].toUpperCase() + w.note.slice(1) : 'No status note yet';
+  const card = el('article', {class: 'card' + (rank === 2 ? ' quiet' : '')},
+    el('div', {class: 'row'},
+      el('span', {class: 'pill', style: `--tone:var(--${tone})`, title: w.detail}, word),
+      w.spawned_at && el('span', {class: 'meta', title: 'Time since this worker was started'}, dur(D.now - w.spawned_at))),
+    el('div', null,
+      el('div', {class: 'name', title: w.title}, w.task),
+      el('div', {class: 'meta'}, `${w.project} · ${w.home} home · ${model(w.model)}`)),
+    el('div', null,
+      el('div', {class: 'clamp', title: w.note}, note),
+      w.note && el('div', {class: 'meta'}, !w.note_at ? 'note time unknown' : D.now - w.note_at < 60 ? 'note from just now' : `note from ${dur(D.now - w.note_at)} ago`)));
+  if (w.steps.length) {
+    const done = w.steps.filter(s => s.s === 'done').length;
+    const running = w.steps.filter(s => s.s === 'running');
+    card.append(el('div', null,
+      el('div', {class: 'label'}, el('span', null, running.length ? `Running: ${running.map(s => s.n + (s.about ? ' ' + s.about : '')).join(', ')}` : 'Script steps'), el('span', null, `${done}/${w.steps.length}`)),
+      el('div', {class: 'segs'}, w.steps.map(s => el('i', {class: s.s, title: `${s.n}: ${s.s}`}))),
+      running.filter(s => s.t).map(s => [el('div', {class: 'label', style: 'margin-top:6px'}, el('span', null, s.n), el('span', null, `${s.d}/${s.t}`)),
+        el('div', {class: 'counter'}, el('b', {style: `width:${Math.min(100, 100 * s.d / s.t)}%`}))])));
+  }
+  if (w.pipe.length) {
+    const done = w.pipe.filter(p => p.s === 'completed').length;
+    card.append(el('div', null,
+      el('div', {class: 'label'}, el('span', null, reviewLabel(w)), el('span', null, `${done}/${w.pipe.length}`)),
+      el('div', {class: 'segs'}, w.pipe.map(p => el('i', {class: p.s, title: `${p.n}: ${p.s}`})))));
+  }
+  const spent = D.usage ? D.usage.session.rows.filter(r => r.task === w.task && r.home === w.home) : [];
+  card.append(el('div', {class: 'foot row'},
+    el('span', null, w.pr ? link(w.pr) : 'No PR yet'),
+    el('span', {title: 'Estimated cost of this task this session, review included'}, spent.length ? money(spent) : '-')));
+  return card;
+}
+
+function workers() {
+  const rows = D.workers.filter(inRepo).sort((a, b) => badge(a)[2] - badge(b)[2] || (b.spawned_at || 0) - (a.spawned_at || 0));
+  const count = {};
+  rows.forEach(w => { const word = badge(w)[0].replace(/^[A-Z](?=[a-z])/, c => c.toLowerCase()); count[word] = (count[word] || 0) + 1; });
+  const groups = [['In progress', 0], ['PR ready or done', 1], ['Not running or unclear', 2]];
+  const body = groups.flatMap(([title, rank]) => {
+    const list = rows.filter(w => badge(w)[2] === rank);
+    return list.length ? [el('div', {class: 'group'}, title), el('div', {class: 'grid'}, list.map(workerCard))] : [];
+  });
+  return [Object.entries(count).map(([k, v]) => `${v} ${k}`).join(' · '),
+    body.length ? body : [el('p', {class: 'mute'}, state.repo === 'All' ? 'No workers right now.' : 'No workers for this repo.')]];
+}
+
+const needsNow = h => h.bucket === 'live' || h.bucket === 'aged';
+function waiting() {
+  const rows = D.holds.filter(inRepo);
+  const now = rows.filter(needsNow).sort((a, b) => (b.pr ? 1 : 0) - (a.pr ? 1 : 0) || (b.days || 0) - (a.days || 0));
+  const later = rows.filter(h => !needsNow(h));
+  const item = (h, cls) => el('article', {class: 'item' + cls},
+    el('div', {class: 'title'}, el('strong', null, h.title)),
+    el('div', {class: 'why'}, h.reason),
+    el('div', {class: 'why meta'}, `${h.id} · ${h.project} · ${h.home} home`),
+    el('div', {class: 'side-info'}, h.days != null && el('div', null, h.days ? `${h.days} day${h.days > 1 ? 's' : ''}` : 'today'),
+      h.pr && el('div', null, link(h.pr)),
+      h.bucket === 'blocked' && h.blocked_by && el('div', null, `after ${h.blocked_by}`),
+      h.bucket === 'dated' && h.until && el('div', null, `until ${h.until}`)));
+  // An unread home must not look like an empty queue.
+  const unread = D.unread_homes.length;
+  const empty = unread ? `Not read yet: ${D.unread_homes.join(', ')} home.` : 'Nothing is waiting on you for this repo.';
+  return [unread && !now.length ? 'Reading fleet records…' : `${now.length} ${now.length === 1 ? 'needs' : 'need'} you now. Answer in the first mate chat; this page only shows them.`, [
+    now.length ? now.map(h => item(h, '')) : el('p', {class: 'mute'}, empty),
+    later.length ? [el('div', {class: 'group'}, 'Later (blocked or deferred)'), later.map(h => item(h, ' later'))] : []].flat(2)];
+}
+
+const KEY = {
+  Task: r => r.task || (r.role === 'first mate' ? `First mate, ${r.home} home` : `${r.role === 'worker' ? 'Worker' : 'Review pipeline'}, no task`),
+  Worker: r => r.role === 'first mate' ? `First mate, ${r.home} home` : `${r.role === 'worker' ? 'Worker' : 'Review pipeline'}: ${r.task || 'no task'}`,
+  Project: r => r.project || (r.role === 'first mate' ? 'Fleet supervision' : 'unknown'),
+  Model: r => model(r.model),
+};
+function seg(options, key, name) {
+  return el('div', {class: 'seg', role: 'group', 'aria-label': name}, options.map(([value, label]) => {
+    const b = el('button', {type: 'button', 'aria-pressed': String(state[key] === value), 'data-k': key + value}, label);
+    b.onclick = () => { state[key] = value; render(); };
+    return b;
+  }));
+}
+function usage() {
+  const head = 'Estimated at API list prices';
+  if (!D.usage) return [head, [el('p', {class: 'mute'}, 'Reading session logs…')]];
+  const data = D.usage[state.win];
+  const controls = el('div', {class: 'head'},
+    seg([['session', 'This session'], ['today', 'Today'], ['5h', '5 hours'], ['7d', '7 days']], 'win', 'Time window'),
+    seg(['Task', 'Worker', 'Project', 'Model'].map(x => [x, 'By ' + x.toLowerCase()]), 'group', 'Group by'));
+  if (data.since == null) return [head, [controls, el('p', {class: 'mute'}, 'No first mate session start is recorded in this home. Pick another window.')]];
+  const rows = data.rows.filter(inRepo);
+  const all = sum(rows, 'inp') + sum(rows, 'out') + sum(rows, 'read') + sum(rows, 'write');
+  const groups = new Map();
+  rows.forEach(r => { const k = KEY[state.group](r); (groups.get(k) || groups.set(k, []).get(k)).push(r); });
+  const list = [...groups].sort((a, b) => sum(b[1], 'usd') - sum(a[1], 'usd'));
+  const max = Math.max(...list.map(x => sum(x[1], 'usd')), .01);
+  const cells = v => ['calls', 'inp', 'out', 'write', 'read'].map(k => el('td', null, tok(sum(v, k))));
+  const unpriced = Object.keys(data.unpriced);
+  const kpi = (label, value) => el('div', {class: 'kpi'}, el('span', null, label), el('strong', null, value));
+  const winName = {session: 'Session', today: 'Today', '5h': 'Last 5 hours', '7d': '7 days'}[state.win];
+  return [`${head}, since ${clock(data.since)}`, [
+    controls,
+    el('div', {class: 'kpis'}, kpi('Estimated cost', rows.length ? money(rows) : usd(0)), kpi('Tokens', tok(all)), kpi('Re-read from cache', (all ? Math.round(100 * sum(rows, 'read') / all) : 0) + '%'), kpi('Model calls', tok(sum(rows, 'calls')))),
+    el('div', {class: 'tablewrap'}, el('table', null,
+      el('thead', null, el('tr', null, [state.group, 'Cost', 'Calls', 'Input', 'Output', 'Cache write', 'Cache read'].map(h => el('th', null, h)))),
+      el('tbody', null, list.map(([k, v]) => el('tr', null,
+        el('td', null, k, el('div', {class: 'share', style: `width:${100 * sum(v, 'usd') / max}%`})),
+        el('td', null, money(v)), cells(v)))),
+      el('tfoot', null, el('tr', null, el('td', null, `${winName} total${state.repo === 'All' ? '' : ', ' + state.repo}`), el('td', null, rows.length ? money(rows) : usd(0)), cells(rows))))),
+    unpriced.length && el('p', {class: 'meta'}, `No list price for ${unpriced.join(', ')}: cost uses the figure in the log where there is one.`)].filter(Boolean)];
+}
+
+function render() {
+  document.querySelectorAll('.nav').forEach(b => b.dataset.view === state.view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  $('updated').textContent = D ? (lost ? 'Server not answering. ' : '') + `Data from ${clock(D.now)}` : lost ? 'Server not answering' : '';
+  if (!D) return;
+  // Redraw only when something visible changed, so focus, hover and selection survive polling.
+  const next = JSON.stringify([state, lost, Math.floor(D.now / 60), {...D, now: 0, snapshot_at: !!D.snapshot_at}]);
+  if (next === drawn) return;
+  drawn = next;
+  const focused = document.activeElement && document.activeElement.dataset.k;
+  const usageRows = D.usage ? D.usage[state.win].rows : [];
+  const projects = [...new Set([...D.workers, ...D.holds, ...usageRows].map(x => x.project).filter(Boolean).concat(state.repo === 'All' ? [] : [state.repo]))].sort();
+  $('chips').replaceChildren(...['All', ...projects].map(p => {
+    const b = el('button', {type: 'button', class: 'chip', 'aria-pressed': String(state.repo === p), 'data-k': 'repo' + p}, p === 'All' ? 'All repos' : p);
+    b.onclick = () => { state.repo = p; render(); };
+    return b;
+  }));
+  const alerts = lost ? ['The dashboard server is not answering. Showing the last data received.'] : D.errors;
+  $('alerts').replaceChildren(...alerts.map(text => el('div', {class: 'alert'}, text)));
+  const [sub, body] = {workers, waiting, usage}[state.view]();
+  $('head').replaceChildren(el('h2', null, {workers: 'Workers', waiting: 'Waiting on you', usage: 'Usage'}[state.view]), el('span', {class: 'mute'}, sub));
+  $('view').replaceChildren(...body);
+  $('n-workers').textContent = D.workers.length;
+  $('n-waiting').textContent = D.unread_homes.length ? '' : D.holds.filter(needsNow).length;
+  $('n-usage').textContent = D.usage && D.usage.session.since != null ? usd(sum(D.usage.session.rows, 'usd')) : '';
+  if (focused) { const again = [...document.querySelectorAll('[data-k]')].find(n => n.dataset.k === focused); again && again.focus({preventScroll: true}); }
+}
+
+let timer = null, busy = false;
+async function poll() {
+  clearTimeout(timer);
+  if (document.hidden || busy) return;  // a hidden page asks for nothing, so the server reads nothing
+  busy = true;
+  try {
+    const reply = await fetch('api/state', {signal: AbortSignal.timeout(20000)});
+    if (!reply.ok) throw new Error(reply.status);
+    D = await reply.json();
+    lost = false;
+  } catch (e) { lost = true; }
+  busy = false;
+  render();
+  timer = setTimeout(poll, D && (!D.usage || !D.snapshot_at) ? 1000 : 5000);
+}
+
+function fromHash() {
+  const view = location.hash.slice(1);
+  state.view = ['workers', 'waiting', 'usage'].includes(view) ? view : 'workers';
+  render();
+}
+document.querySelectorAll('.nav').forEach(b => b.onclick = () => { location.hash = b.dataset.view; });
+addEventListener('hashchange', fromHash);
+addEventListener('visibilitychange', poll);
+fromHash();
+poll();
+</script>
+</body>
+</html>

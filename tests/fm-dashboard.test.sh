@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# Behavior tests for the local web dashboard (bin/fm-dashboard.sh and .py):
+# launcher lifecycle, request guards, worker and captain-hold collection across
+# homes, and usage attribution and pricing from fixture session logs.
+set -u
+
+# shellcheck source=tests/lib.sh
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+for tool in jq curl python3; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "skip: $tool not found"; exit 0; }
+done
+
+DASH="$ROOT/bin/fm-dashboard.sh"
+TMP_ROOT=$(fm_test_tmproot fm-dashboard)
+MAIN=$TMP_ROOT/firstmate
+TURBO=$TMP_ROOT/firstmate-turbo
+MATE=$TMP_ROOT/mate-home
+export HOME=$TMP_ROOT/user
+unset CLAUDE_CONFIG_DIR PI_CODING_AGENT_DIR NM_HOME
+FAKEBIN=$(fm_fakebin "$TMP_ROOT")
+printf '#!/usr/bin/env bash\nexit 1\n' > "$FAKEBIN/tmux"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$FAKEBIN/no-mistakes"
+chmod +x "$FAKEBIN/tmux" "$FAKEBIN/no-mistakes"
+export PATH="$FAKEBIN:$PATH"
+FM_DASHBOARD_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+export FM_DASHBOARD_PORT
+URL=http://127.0.0.1:$FM_DASHBOARD_PORT
+
+stop_server() {
+  FM_HOME="$MAIN" "$DASH" stop >/dev/null 2>&1 || true
+  fm_test_cleanup
+}
+trap stop_server EXIT
+
+make_home() {  # <dir>
+  mkdir -p "$1/state" "$1/data" "$1/config" "$1/projects/app"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$1/data/backlog.md"
+}
+
+write_fixture() {
+  local now
+  now=$(date +%s)
+  make_home "$MAIN"
+  make_home "$TURBO"
+  make_home "$MATE"
+  mkdir -p "$MATE/bin" "$HOME"
+  printf '# Firstmate fixture\n' > "$MATE/AGENTS.md"
+  printf 'mate\n' > "$MATE/.fm-secondmate-home"
+  printf -- '- mate - fixture domain (home: %s; scope: fixture work; projects: app; added 2026-07-11)\n' \
+    "$MATE" > "$MAIN/data/secondmates.md"
+  printf '%s\n%s\n' "$TURBO" "$TMP_ROOT/not-a-home" > "$MAIN/config/dashboard-homes"
+
+  fm_write_meta "$MAIN/state/ship-task.meta" "window=fm:fm-ship-task" "project=$MAIN/projects/app" \
+    "branch=fm/ship-task" "kind=ship" "harness=claude" "model=claude-sonnet-5-5" "spawn_gen=s$((now - 600)).1.1"
+  printf 'working [at=%s]: opened https://github.com/a/b/pull/9 with <img src=x>\n' "$now" \
+    > "$MAIN/state/ship-task.status"
+  mkdir -p "$MAIN/data/ship-task"
+  printf 'done explore\nrunning test 2/5 unit suite\n' > "$MAIN/data/ship-task/progress"
+  fm_write_meta "$MAIN/state/bare.meta" "window=fm:fm-bare" "mystery=1"
+  fm_write_meta "$TURBO/state/side-task.meta" "window=fm:fm-side-task" "project=$TURBO/projects/app" "kind=ship"
+  fm_write_meta "$MATE/state/mate-task.meta" "window=fm:fm-mate-task" "project=$MATE/projects/app" "kind=ship"
+  cat > "$MAIN/data/backlog.md" <<'MD'
+## In flight
+
+## Queued
+- [ ] call-me - Merge call on the thing (repo: app) (kind: captain) (since 2026-01-01) (hold: decide it) (hold-kind: captain)
+
+## Done
+MD
+  touch "$MAIN/state/.lock"
+
+  python3 -I - "$HOME" "$MAIN" "$TURBO" <<'PY'
+import json, os, re, sqlite3, sys, time
+from datetime import datetime, timezone
+home, main, turbo = sys.argv[1:]
+now = time.time()
+os.utime(main + "/state/.lock", (now - 3600, now - 3600))
+
+os.makedirs(home + "/.no-mistakes")
+db = sqlite3.connect(home + "/.no-mistakes/state.sqlite")
+db.executescript("""create table repos (id text, working_path text);
+create table runs (id text, repo_id text, branch text, status text, created_at int);
+create table step_results (run_id text, step_name text, step_order int, status text);""")
+db.execute("insert into repos values ('m', ?)", (main + "/projects/app",))
+db.execute("insert into repos values ('t', ?)", (turbo + "/projects/app",))
+db.execute("insert into runs values ('RUNSHIP', 'm', 'fm/ship-task', 'running', ?)", (int(now - 60),))
+db.execute("insert into runs values ('RUNSIDE', 't', 'fm/side-task', 'completed', ?)", (int(now - 60),))
+db.execute("insert into step_results values ('RUNSHIP', 'review', 2, 'running')")
+db.execute("insert into step_results values ('RUNSHIP', 'intent', 1, 'completed')")
+db.commit()
+
+def when(age):
+    return datetime.fromtimestamp(now - age, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+def call(ident, model, age=60, cwd="/x/app", **usage):
+    return {"type": "assistant", "timestamp": when(age), "requestId": "r" + ident, "cwd": cwd,
+            "message": {"id": "m" + ident, "model": model, "usage": usage}}
+
+def write(path, *records):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        for record in records:
+            f.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+claude = home + "/.claude/projects/"
+first = call("1", "claude-sonnet-5-5", input_tokens=1000, output_tokens=1000)
+write(claude + re.sub(r"[^A-Za-z0-9]", "-", main) + "/a.jsonl",
+      first, first,
+      call("2", "claude-future-9", output_tokens=100),
+      call("3", "<synthetic>", output_tokens=100),
+      call("4", "claude-sonnet-5-5", age=7200, output_tokens=1000),
+      call("5", "claude-sonnet-5-5", age=10 * 86400, output_tokens=1000))
+worker = claude + "-x--treehouse-app-1-app/"
+write(worker + "s1.jsonl",
+      {"type": "user", "content": "read " + main + "/state/ship-task.inbox"},
+      call("6", "claude-opus-5-5", input_tokens=1000000))
+write(worker + "s1/subagents/agent-1.jsonl", call("7", "claude-haiku-5-5", input_tokens=200000))
+write(claude + "-x--no-mistakes-worktrees-abc-RUNSIDE/p.jsonl",
+      call("8", "claude-sonnet-5-5", output_tokens=1000))
+write(claude + "-x-somewhere-else/o.jsonl", call("9", "claude-opus-5-5", input_tokens=1000000))
+write(home + "/.pi/agent/sessions/--x--/s.jsonl",
+      {"type": "session", "cwd": main},
+      {"type": "message", "id": "p1", "timestamp": when(60),
+       "message": {"role": "assistant", "model": "gpt-x", "usage": {"input": 5, "cost": {"total": 0.5}}}})
+PY
+}
+
+state_json() { curl -fsS --noproxy '*' "$URL/api/state"; }
+
+# The slow reads run in the background, so wait for both of them.
+wait_for_state() {
+  local i json=''
+  for i in $(seq 150); do
+    json=$(state_json) || json=''
+    if printf '%s' "$json" | jq -e '.usage != null and .snapshot_at != null' >/dev/null 2>&1; then
+      printf '%s\n' "$json"
+      return 0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
+check() {  # <json> <jq-filter> <message>
+  printf '%s' "$1" | jq -e "$2" >/dev/null || fail "$3: $(printf '%s' "$1" | jq -c 'del(.usage."7d", .usage.today, .usage."5h")')"
+}
+
+test_lifecycle_and_request_guards() {
+  local out code first
+  out=$(FM_HOME="$MAIN" "$DASH" status) && fail "status succeeds with no server"
+  out=$(FM_HOME="$MAIN" "$DASH" --no-open) || fail "start failed: $out"
+  assert_equals "$URL/" "$out" "start prints the URL"
+  first=$(FM_HOME="$MAIN" "$DASH" status) || fail "status after start"
+  FM_HOME="$MAIN" "$DASH" start --no-open >/dev/null || fail "second start failed"
+  assert_equals "$first" "$(FM_HOME="$MAIN" "$DASH" status)" "a second start keeps the running server"
+  out=$(FM_HOME="$TURBO" "$DASH" stop 2>&1) && fail "stop accepted another home's server"
+  assert_contains "$out" "another home" "the refusal names the reason"
+
+  code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' -H 'Host: rebound.example' "$URL/api/state")
+  assert_equals 403 "$code" "a foreign Host header is refused"
+  code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' "$URL/../state/ship-task.meta")
+  assert_equals 404 "$code" "only the page and the API are served"
+  curl -fsS --noproxy '*' "$URL/" >/dev/null || fail "the page is not served"
+  pass "dashboard: starts once, reports status, refuses foreign hosts and homes"
+}
+
+test_workers_and_holds() {
+  local json
+  json=$(wait_for_state) || fail "the server never finished reading: $(state_json)"
+  check "$json" '.homes == ["main", "turbo", "mate-home"]' "this home, the configured home and the second mate"
+  check "$json" '[.errors[] | select(test("not-a-home"))] | length == 1' "a configured path that is no home is reported"
+  check "$json" '[.workers[].task] | sort == ["bare", "mate-task", "ship-task", "side-task"]' "one card per task record"
+  check "$json" '.workers[] | select(.task == "ship-task")
+    | .note == "opened PR #9 with <img src=x>" and .project == "app" and .model == "claude-sonnet-5-5"
+      and .spawned_at != null and .note_at != null
+      and .steps[1] == {"s": "running", "n": "test", "d": 2, "t": 5, "about": "unit suite"}
+      and [.pipe[].n] == ["intent", "review"] and .run_status == "running"' "a worker's note, steps and review"
+  check "$json" '.workers[] | select(.task == "bare") | .project == "unknown" and .model == null and .steps == [] and .state != null' \
+    "a record with missing fields still shows"
+  check "$json" '.holds | length == 1 and .[0].id == "call-me" and .[0].project == "app"
+    and .[0].reason == "decide it" and (.[0].bucket == "aged" or .[0].bucket == "live")' "the captain hold"
+  pass "dashboard: workers and captain holds from every home"
+}
+
+test_usage() {
+  local json
+  json=$(wait_for_state) || fail "no state"
+  # shellcheck disable=SC2016 # $usd is a jq variable
+  check "$json" '(.usage.session.rows | map(.usd) | add) as $usd | ($usd - 4.622 | fabs) < 1e-9' \
+    "session cost counts each call once, from every log source"
+  check "$json" '.usage.session.unpriced == {"claude-future-9": 1}' "an unknown model is unpriced"
+  check "$json" '[.usage.session.rows[] | select(.task == "ship-task") | .usd] | add == 4.1' \
+    "the worker and its subagent, with the long-prompt tier"
+  check "$json" '.usage.session.rows[] | select(.role == "review pipeline")
+    | .home == "turbo" and .task == "side-task" and .project == "app"' "pipeline calls join their run"
+  check "$json" '[.usage.session.rows[] | select(.role == "first mate" and .model == "claude-sonnet-5-5") | .out] == [1000]' \
+    "calls before the session start are left out"
+  check "$json" '[.usage."5h".rows[] | select(.role == "first mate" and .model == "claude-sonnet-5-5") | .out] == [2000]' \
+    "the five hour window includes them"
+  check "$json" '[.usage."7d".rows[].out] | add == 3100' "calls older than the window are left out"
+  pass "dashboard: usage is attributed and priced per call"
+}
+
+test_transient_unknown_keeps_last_state() {
+  python3 - "$ROOT/bin/fm-dashboard.py" <<'PY' || fail "transient unknown handling"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("dash", sys.argv[1])
+dash = importlib.util.module_from_spec(spec)
+sys.dont_write_bytecode = True
+spec.loader.exec_module(dash)
+snapshots = dash.Snapshots(None)
+def read(state):
+    task = {"id": "t", "spawn_gen": "g", "current_state": {"state": state, "detail": state}}
+    snapshots.steady("home", task)
+    return task["current_state"]["state"]
+assert [read(s) for s in ("working", "unknown", "unknown", "done")] == ["working", "working", "unknown", "done"]
+PY
+  pass "dashboard: one unknown read keeps the last known state"
+}
+
+test_stop() {
+  FM_HOME="$MAIN" "$DASH" stop >/dev/null || fail "stop failed"
+  FM_HOME="$MAIN" "$DASH" status >/dev/null && fail "still running after stop"
+  pass "dashboard: stop ends the server"
+}
+
+write_fixture
+test_lifecycle_and_request_guards
+test_workers_and_holds
+test_usage
+test_transient_unknown_keeps_last_state
+test_stop
