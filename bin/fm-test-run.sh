@@ -1381,6 +1381,9 @@ families_for_changed_path() {
     bin/fm-compact-rules.sh)
       printf '%s\n' __script__:fm-compact-rules.test.sh
       ;;
+    bin/fm-dashboard.*)
+      printf '%s\n' __script__:fm-dashboard.test.sh
+      ;;
     bin/fm-supervisor-target-lib.sh)
       printf '%s\n' watcher-wake-lock
       printf '%s\n' real-herdr-gated
