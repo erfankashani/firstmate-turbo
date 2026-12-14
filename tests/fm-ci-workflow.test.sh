@@ -183,7 +183,7 @@ def simulated_context(workflow_name, overrides)
     "event" => "pull_request", "action" => "synchronize", "label" => "",
     "labels" => "", "association" => "NONE", "head" => "contributor/firstmate",
     "number" => "108", "run_id" => "900001", "skip_push" => "", "skip_macos" => "",
-    "needs" => "success", "outcome" => "success",
+    "needs" => "success", "outcome" => "success", "ref" => "main",
   }
   if overrides.any? { |pair| pair == "event=push" }
     o.merge!("action" => "", "association" => "", "head" => "", "number" => "")
@@ -204,6 +204,7 @@ def simulated_context(workflow_name, overrides)
     "github.event.pull_request.head.repo.full_name" => o["head"],
     "github.event.pull_request.number" => o["number"],
     "github.run_id" => o["run_id"],
+    "github.ref_name" => o["ref"],
     "vars.FM_CI_SKIP_PUSH" => o["skip_push"],
     "vars.FM_CI_SKIP_MACOS" => o["skip_macos"],
     "needs.status" => o["needs"],
@@ -380,12 +381,15 @@ test_separate_prs_do_not_cancel_each_other() {
 }
 
 # DOP-167 "newest merge's run only": main pushes share one group that cancels
-# the older run, and never share a group with a PR run.
+# the older run, and never share a group with a PR run or another branch's push.
 test_main_pushes_keep_only_the_newest_run() {
-  local first second pr
+  local first second pr other
   first=$(resolve_concurrency event=push run_id=900010) || fail "could not resolve push concurrency"
   second=$(resolve_concurrency event=push run_id=900011) || fail "could not resolve push concurrency"
   pr=$(resolve_concurrency number=108 run_id=900012) || fail "could not resolve PR concurrency"
+  other=$(resolve_concurrency event=push ref=turbo run_id=900013) || fail "could not resolve push concurrency"
+  [ "$(group_of "$first")" != "$(group_of "$other")" ] \
+    || fail "a push to another branch must not cancel the main push run ($(group_of "$first"))"
   [ "$(group_of "$first")" = "$(group_of "$second")" ] \
     || fail "main pushes must share one concurrency group, got $(group_of "$first") and $(group_of "$second")"
   [ "$(cancel_of "$first")" = true ] \

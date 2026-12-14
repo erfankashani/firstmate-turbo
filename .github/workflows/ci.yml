@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, turbo]
   pull_request:
-    branches: [main]
+    branches: [main, turbo]
     # labeled lets the full-ci go-ahead start the full suite; see the
     # outside pull request gate below.
     types: [opened, synchronize, reopened, labeled]
@@ -14,7 +14,7 @@ permissions:
 
 # Supersession: a new push to the same PR replaces that PR's in-flight CI
 # instead of letting superseded heads keep the full hosted-runner fan-out, and
-# main pushes share one group so only the newest merge's run finishes; it
+# pushes to one branch share one group so only the newest merge's run finishes; it
 # covers the merges before it, each of which passed the full suite as a PR.
 # A label other than full-ci gets a unique, non-cancelling group, so adding
 # one never cancels a running suite. Evidence and rationale: the September 12
@@ -23,7 +23,7 @@ permissions:
 # The compliance workflow deliberately keeps its own event-specific groups; do
 # not collapse it onto this simpler shape.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ (github.event_name == 'push' && 'main') || (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && github.run_id) || github.event.pull_request.number }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ (github.event_name == 'push' && github.ref_name) || (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && github.run_id) || github.event.pull_request.number }}
   cancel-in-progress: ${{ !(github.event.action == 'labeled' && github.event.label.name != 'full-ci') }}
 
 # Timeout policy: docs/fm-test-portable-shards.md "Timeouts" owns the three
