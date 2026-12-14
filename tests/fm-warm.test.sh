@@ -281,3 +281,54 @@ rm -f "$dir/home/state/t1.warm"
 tick "$dir" >/dev/null
 assert_grep 'was not found' "$dir/home/state/.warm-report" "a missing quota-axi is reported"
 pass "quota-axi is found by its configured path, or reported missing"
+
+# --- a captain-held task ---
+command -v tasks-axi >/dev/null 2>&1 || {
+  printf 'ok - skipped (tasks-axi is not installed; held items cannot be tracked)\n'
+  exit 0
+}
+# hold <case-dir> <kind>: t1's backlog item in flight and held.
+hold() {
+  printf '%s\n' 'backend = "markdown"' '[markdown]' 'path = "data/backlog.md"' > "$1/home/.tasks.toml"
+  printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' > "$1/home/data/backlog.md"
+  (cd "$1/home" && tasks-axi add t1 'held item' --kind scout && tasks-axi start t1 \
+    && tasks-axi hold t1 --reason 'merge decision pending' --kind "$2") >/dev/null || fail "hold setup failed"
+}
+row() { (cd "$1/home" && tasks-axi show t1) | sed -n 's/^  \(state\|held\|hold_kind\): */\1=/p' | tr '\n' ' '; }
+close_warm() {  # <case-dir>: the warm window takes the note and ends the session
+  tick "$1" >/dev/null
+  write_note "$1" 'HELD-NOTE'
+  tick "$1" >/dev/null
+  assert_equals ended "$(field "$1" phase)" "the held task's session is closed"
+}
+
+for report in 'needs-decision [key=way]: merge?' 'done: PR ready' 'working: halfway'; do
+  dir=$(on "held-${report%%[ :]*}" "$report" 200000 3400)
+  fake_quota "$dir" 90
+  hold "$dir" captain
+  before=$(row "$dir")
+  close_warm "$dir"
+  out=$(run "$dir" fm-crew-state.sh t1)
+  assert_contains "$out" 'closed by warm window, handoff note data/t1/handoff.md, resumes on next message' "crew state says it plainly ($report)"
+  out=$(run "$dir" fm-send.sh t1 'captain follow-up') || fail "held follow-up refused ($report): $out"
+  assert_equals 1 "$(relaunched "$dir")" "the same task is resumed"
+  assert_equals "$before" "$(row "$dir")" "and the hold is left as it was"
+  assert_not_contains "$(run "$dir" fm-crew-state.sh t1)" 'closed by warm window' "a resumed task no longer reads closed"
+done
+pass "a captain-held warm-ended task resumes and keeps its hold"
+
+refused() {  # <case-dir> <what>
+  local out
+  printf zsh > "$1/fake/command"
+  out=$(run "$1" fm-spawn.sh t1 --relaunch) && fail "$2 was launched: $out"
+  assert_contains "$out" 'not dispatchable' "$2 is refused"
+  assert_equals 0 "$(relaunched "$1")" "$2: nothing is launched"
+}
+dir=$(on held-live)
+hold "$dir" captain
+refused "$dir" "a held task the warm window did not close"
+dir=$(on held-other 'done: PR ready' 200000 3400)
+hold "$dir" external
+close_warm "$dir"
+refused "$dir" "a warm-ended task held for another reason"
+pass "other held relaunches are still refused"

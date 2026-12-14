@@ -1004,6 +1004,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-remote-herdr-identity-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-warm-lib.sh
+. "$SCRIPT_DIR/fm-warm-lib.sh"
 # shellcheck source=bin/fm-project-capacity-lib.sh
 . "$SCRIPT_DIR/fm-project-capacity-lib.sh"
 # shellcheck source=bin/fm-worker-account-lib.sh
@@ -4971,6 +4973,12 @@ herdr_projection_existing_meta_allows_flat() { # <meta>
 # a live pane. The authoritative mutation still runs under the meta lock below.
 BACKLOG_TRANSITION=0
 BACKLOG_ROW_STATE=
+# Read now: publishing the replacement record mints a new spawn_gen, which
+# retires the warm record.
+FM_BACKLOG_WARM_RESUME=0
+if [ "$RELAUNCH" -eq 1 ] && [ "$(fm_warm_phase "$STATE" "$ID")" = ended ]; then
+  FM_BACKLOG_WARM_RESUME=1
+fi
 if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
   BACKLOG_TRANSITION=1
   if fm_backlog_row_probe "$DATA" "$ID"; then
@@ -7541,7 +7549,7 @@ spawn_report_preserved_state() {
     fi
     return 1
   fi
-  if [ "$FM_BACKLOG_ROW_STATE" = "in_flight no no" ]; then
+  if [[ $FM_BACKLOG_ROW_STATE == in_flight\ * ]] && fm_backlog_row_dispatchable "$FM_BACKLOG_ROW_STATE"; then
     SPAWN_PRESERVED_CLAIM="verified preserved: its paired task record is present and its backlog item is In flight"
     return 0
   fi

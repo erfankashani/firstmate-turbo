@@ -37,7 +37,8 @@
 # Logic, numbered for reference; rules 2b and 3 each record that rule 3's
 # status-log reconciliation is applied before rule 2b. A lane parked on review
 # by bin/fm-park.sh short-circuits after the worktree check: paused, or blocked
-# when its relaunch failed.
+# when its relaunch failed. A session the warm window closed (bin/fm-warm.sh)
+# leads the detail of every reading with its handoff note.
 #   1. Resolve worktree + backend target + kind from state/<id>.meta. A meta
 #      recording remote_host= is a remote secondmate: its worktree and endpoint
 #      live on that host, so the local worktree and pane reads are skipped and
@@ -282,8 +283,10 @@ SEP=' · '
 
 # Emit the one canonical line and exit 0. Detail is optional.
 emit() {  # <state> <source> [detail]
-  local line="state: $1${SEP}source: $2"
-  [ -n "${3:-}" ] && line="$line${SEP}$3"
+  local line="state: $1${SEP}source: $2" detail=${3:-}
+  # Leads the detail: `run:` and `pr=` must stay last.
+  [ -z "${WARM_NOTE:-}" ] || detail="$WARM_NOTE${detail:+${SEP}$detail}"
+  [ -n "$detail" ] && line="$line${SEP}$detail"
   printf '%s\n' "$line"
   exit 0
 }
@@ -315,6 +318,13 @@ REMOTE_HOST=$(meta_value remote_host)
 # probe proves nothing for it - the remote arm below reads the true source.
 if [ -z "$REMOTE_HOST" ] && { [ -z "$WT" ] || [ ! -d "$WT" ]; }; then
   emit unknown none "worktree gone (torn down?)"
+fi
+
+# Every reading of a session the warm window closed says so; no status event does.
+WARM_ENDED=0 WARM_NOTE=
+if [ "$(fm_warm_phase "$STATE" "$ID")" = ended ]; then
+  WARM_ENDED=1
+  WARM_NOTE="closed by warm window, handoff note data/$ID/handoff.md, resumes on next message"
 fi
 
 # A lane parked on review (bin/fm-park.sh) stopped its agent on purpose; its
@@ -1551,8 +1561,6 @@ fi
 # verdict reports unknown rather than trusting a possibly-stale status log as
 # the current state.
 [ -n "$BACKEND_TARGET" ] || emit unknown none "no backend target recorded"
-WARM_ENDED=0
-[ "$(fm_warm_phase "$STATE" "$ID")" != ended ] || WARM_ENDED=1
 if [ "$WARM_ENDED" = 0 ] && ! pane_readable "$BACKEND_TARGET"; then
   # A failed probe is not itself evidence the pane is gone: the herdr CLI can
   # error or stall under load, and tmux can fail to be executed at all (a
@@ -1634,7 +1642,7 @@ fi
 if [ "$WARM_ENDED" = 1 ]; then
   case "$LOG_VERB" in
     'done'|needs-decision|blocked|failed) ;;
-    *) emit paused warm-window "session ended to save tokens; a follow-up through fm-send starts fresh from data/$ID/handoff.md" ;;
+    *) emit paused warm-window ;;
   esac
 fi
 if [ -n "$LOG_VERB" ]; then

@@ -799,9 +799,13 @@ fm_backlog_meta_spawn_gen_optional() {  # <meta> <state>
   fm_backlog_meta_spawn_gen "$meta" "$state"
 }
 
+# Judges the row fm_backlog_row_probe just read. FM_BACKLOG_WARM_RESUME=1 (set by
+# fm-spawn) marks a resume of a session the warm window ended: the same task
+# continuing, so a captain hold does not refuse it and stays in place.
 fm_backlog_row_dispatchable() {
   case "$1" in
     in_flight\ no\ no|queued\ no\ no) return 0 ;;
+    in_flight\ yes\ no) [ "${FM_BACKLOG_WARM_RESUME:-0}" = 1 ] && [ "$FM_BACKLOG_ROW_HOLD_KIND" = captain ] ;;
     *) return 1 ;;
   esac
 }
@@ -825,7 +829,6 @@ fm_backlog_dispatch_transition() {
     return 1
   fi
   case "$row" in
-    in_flight\ no\ no) return 0 ;;
     queued\ no\ no) fm_backlog_start "$data" "$id" ;;
   esac
 }

@@ -30,7 +30,9 @@
 #           record stay. A new steer cancels the stop. No note within
 #           FM_WARM_NOTE_SECS (300) leaves the session up.
 #   ended   no session. resume relaunches through bin/fm-control.sh relaunch
-#           (or bin/fm-park.sh resume for a lane parked on review).
+#           (or bin/fm-park.sh resume for a lane parked on review). It is the
+#           same task continuing, so a captain hold on its backlog item neither
+#           refuses it nor is lifted. bin/fm-crew-state.sh says it is closed.
 #   failed  no note, or the stop could not be proven; left alone until new
 #           activity.
 #
