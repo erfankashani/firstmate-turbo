@@ -189,11 +189,61 @@ test_tick_gate() {
   touch -t 202001010000 "$SESSION"
   assert_contains "$(tick --explain --dry-run)" "decision: post" "old chat activity is quiet"
 
-  printf 'window=fm:fm-w\nkind=ship\n' > "$MAIN/state/w.meta"
-  assert_contains "$(tick --explain)" "skip - busy: live workers: w" "a worker that is not provably finished is busy"
   printf 'window=fm:fm-m\nkind=secondmate\n' > "$MAIN/state/w.meta"
   assert_contains "$(tick --explain --dry-run)" "decision: post" "a persistent secondmate does not count"
-  pass "retro: the tick gate skips on off, busy, usage over either window and unreadable quota"
+  pass "retro: the tick gate skips on off, chat activity, usage over either window and unreadable quota"
+}
+
+# The same tick with a launchd-like PATH that has only the stubs and system directories.
+tick_minimal_path() {
+  ln -sf "$(command -v jq)" "$TMP_ROOT/fakebin/jq"
+  env -i HOME="$HOME" FM_HOME="$MAIN" PATH="$TMP_ROOT/fakebin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash "$RETRO" tick "$@"
+}
+
+test_tick_lane_liveness() {
+  local out full minimal
+  reset_tick
+  touch -t 202001010000 "$SESSION.off"
+  mv -f "$SESSION.off" "$SESSION"
+  printf 'window=fm:fm-w\nkind=ship\n' > "$MAIN/state/w.meta"
+  cat > "$TMP_ROOT/fakebin/crew-state" <<'STUB'
+#!/usr/bin/env bash
+printf 'state: %s · source: pane · stub detail\n' "$FAKE_LANE"
+STUB
+  chmod +x "$TMP_ROOT/fakebin/crew-state"
+  export FM_CREW_STATE_CMD=$TMP_ROOT/fakebin/crew-state
+
+  out=$(FAKE_LANE=working tick --explain)
+  assert_contains "$out" "skip - busy: workers working now: w" "an agent that is working now is busy"
+  for state in "done" parked paused failed blocked; do
+    out=$(FAKE_LANE=$state tick --explain --dry-run)
+    assert_contains "$out" "decision: post" "a lane reading $state is not busy"
+  done
+  out=$(FAKE_LANE=unknown tick --explain)
+  assert_contains "$out" "skip - cannot determine liveness: w stub detail" "an unreadable lane with no declared wait is neither busy nor quiet"
+  for verb in paused "done"; do
+    printf '%s [at=1]: held on the captain\n' "$verb" > "$MAIN/state/w.status"
+    out=$(FAKE_LANE=unknown tick --explain --dry-run)
+    assert_contains "$out" "decision: post" "an unreadable lane whose latest status is $verb is not busy"
+  done
+  printf 'working [at=1]: on it\n' > "$MAIN/state/w.status"
+  out=$(FAKE_LANE=unknown tick --explain)
+  assert_contains "$out" "skip - cannot determine liveness" "a later working status does not count as a declared wait"
+
+  # The decision must not depend on PATH: the real crew-state cannot reach any backend here either way.
+  unset FM_CREW_STATE_CMD
+  for verb in paused working; do
+    printf '%s [at=1]: x\n' "$verb" > "$MAIN/state/w.status"
+    full=$(tick --explain --dry-run | sed 's/ - Retro due.*//')
+    minimal=$(tick_minimal_path --explain --dry-run | sed 's/ - Retro due.*//')
+    assert_equals "$full" "$minimal" "the $verb lane decides the same under a minimal PATH"
+  done
+  printf 'paused [at=1]: x\n' > "$MAIN/state/w.status"
+  assert_contains "$(tick_minimal_path --explain --dry-run)" "decision: post" "a declared wait is quiet under a minimal PATH"
+  printf 'working [at=1]: x\n' > "$MAIN/state/w.status"
+  assert_contains "$(tick_minimal_path --explain)" "skip - cannot determine liveness" "an unreadable working lane is reported, not guessed, under a minimal PATH"
+  rm -f "$MAIN/state/w.status"
+  pass "retro: a lane is busy only while its agent is working, and unreadable lanes are reported not guessed"
 }
 
 test_tick_posts_once() {
@@ -256,5 +306,6 @@ write_fixture
 test_digest_flags_outliers
 test_since_forms_and_watermark
 test_tick_gate
+test_tick_lane_liveness
 test_tick_posts_once
 test_launchd

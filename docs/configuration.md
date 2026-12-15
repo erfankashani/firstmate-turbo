@@ -198,7 +198,9 @@ The optional local, gitignored `config/retro` file turns it on, and an absent fi
 Copy [`docs/examples/retro`](examples/retro) to start.
 One `key=value` per line, `#` starting a comment line:
 
-- `quiet_minutes` (default 60): no worker of this home working, paused, or unreadable, and no main-session chat activity for this long.
+- `quiet_minutes` (default 60): no worker agent of this home is working right now, and there has been no main-session chat activity for this long.
+  A lane counts as busy only when `bin/fm-crew-state.sh` reports its agent working, so an exited or idle agent and a lane held on the captain or finished never block the retro.
+  A lane whose state cannot be read counts as not busy only when its latest status is a declared paused, done, blocked, needs-decision, or failed line; otherwise the tick skips with "cannot determine liveness" and the reason instead of guessing.
   Chat activity is read from the home's Claude session log, so it is detected on Claude Code only.
 - `max_used_percent` (default 80): the retro runs only while both the Claude `five_hour` and `seven_day` windows are at or under this percent used.
   Usage is read through `bin/fm-usage-warner.sh read`, the single quota-axi reader; an unreadable quota means do not run.
