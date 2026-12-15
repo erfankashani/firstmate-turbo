@@ -1294,6 +1294,20 @@ test_changed_flag_upgrades_when_a_sourced_helper_changes() {
   pass "fm-lint.sh --changed upgrades to full lint when a sourced helper changes"
 }
 
+test_local_run_does_not_upgrade_for_a_sourced_helper() {
+  local tmp fakebin listed diff_file
+  tmp=$(fm_test_tmproot fm-lint-local-helper)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  diff_file="$tmp/diff.nul"
+  fm_lint_write_diff_file "$diff_file" "bin/fm-wake-lib.sh"
+  listed=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_DIFF_FILE="$diff_file" \
+    "$LINT" --list-files 2>"$tmp/err")
+  [ "$listed" = "bin/fm-wake-lib.sh" ] || fail "a local run upgraded to the full set for a sourced helper: $listed"
+  pass "fm-lint.sh local runs stay on changed files when a sourced helper changes"
+}
+
 test_changed_flag_upgrades_when_a_sourced_helper_is_deleted() {
   local tmp fakebin listed expected status_file
   tmp=$(fm_test_tmproot fm-lint-deleted-helper)
@@ -2624,3 +2638,4 @@ test_local_rss_guard_stops_a_heavy_root_and_falls_back
 test_local_rss_cap_splits_across_jobs_and_honors_override
 test_local_rss_guard_leaves_a_light_root_alone
 test_local_base_is_the_default_branch
+test_local_run_does_not_upgrade_for_a_sourced_helper

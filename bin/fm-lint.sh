@@ -36,6 +36,8 @@
 #     changed, deleted, or renamed file is sourced by another canonical script
 #     (via `# shellcheck source=` on the merge-base tree), selection upgrades
 #     to the full canonical set.
+#     A plain local branch run never upgrades for a sourced helper: it stays
+#     on the changed files and leaves the source-aware sweep to CI.
 #   - Otherwise (an ordinary local branch with a real merge-base) it lints
 #     only the canonical-set files changed since that merge-base, including
 #     uncommitted local edits, via plain local `git diff` (no network, no
@@ -1063,7 +1065,7 @@ else
       if fm_lint_definition_changed "$merge_base"; then
         printf 'fm-lint.sh: lint definition files changed; using full canonical lint\n' >&2
         full_lint=1
-      elif fm_lint_sourced_helper_changed "$merge_base"; then
+      elif [ "$FORCE_CHANGED" -eq 1 ] && fm_lint_sourced_helper_changed "$merge_base"; then
         printf 'fm-lint.sh: a sourced helper changed; using full canonical lint\n' >&2
         full_lint=1
       else
