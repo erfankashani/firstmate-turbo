@@ -78,12 +78,12 @@ chat_idle_minutes() {
   local dir f log='' at
   dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(cd "$FM_HOME" && pwd -P | sed 's/[^A-Za-z0-9]/-/g')
   # shellcheck disable=SC2012 # session logs are plain uuid names; newest by mtime
-  for f in $(ls -t "$dir"/*.jsonl 2>/dev/null); do
+  while IFS= read -r f; do
     [ -n "$log" ] || log=$f
     [ "$(jq -r 'select(.entrypoint != null) | .entrypoint' "$f" 2>/dev/null | head -n 1)" != sdk-cli ] || continue
     log=$f
     break
-  done
+  done < <(ls -t "$dir"/*.jsonl 2>/dev/null)
   [ -n "$log" ] || return 0
   at=$(fm_short_memory_last_real_message "$log")
   echo $(( ($(date +%s) - ${at:-$(stat -f %m "$log" 2>/dev/null || stat -c %Y "$log")}) / 60 ))
