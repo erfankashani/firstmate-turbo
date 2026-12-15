@@ -1,0 +1,16 @@
+# Local firstmate retro schedule: copy to config/schedules/retro to turn the retro on.
+# Settings below the run line are the retro job's own; every one is optional.
+summary=Daily retro of what the fleet did, plus a weekly recap
+scope=firstmate
+cadence=daily
+enabled=yes
+run=fm-retro.sh tick --explain
+
+# No main-session chat for this many minutes (0 disables); workers never block the retro.
+quiet_minutes=15
+
+# Run only while both Claude windows (five_hour, seven_day) are at or under this percent used.
+max_used_percent=80
+
+# Weekday (Mon..Sun) that also posts the weekly recap.
+weekly_day=Mon

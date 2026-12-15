@@ -111,6 +111,21 @@ test_help_and_usage() {
   pass "fm-usage-warner: help and usage plumbing"
 }
 
+test_read_prints_windows_or_a_reason() {
+  local home fakebin out rc=0
+  home=$(make_home read-action)
+  fakebin="$home/fakebin"
+  fake_quota_axi "$fakebin" '{"id":"five_hour","percentUsed":12.5}' '{"id":"seven_day","percentUsed":40}'
+  out=$(PATH="$fakebin:$PATH" QUOTA_AXI_ARGV_LOG="$home/argv.log" FM_HOME="$home" "$WARNER" read) || fail "read failed"
+  assert_equals "$(printf 'five_hour\t12.5\nseven_day\t40')" "$out" "read prints each window and its percentUsed"
+  assert_contains "$(cat "$home/argv.log")" "--no-credential-refresh" "read never asks for a credential refresh"
+  fake_quota_axi "$fakebin"
+  out=$(PATH="$fakebin:$PATH" QUOTA_AXI_ARGV_LOG="$home/argv.log" FM_HOME="$home" "$WARNER" read) || rc=$?
+  expect_code 1 "$rc" "a read with no usable window exits 1"
+  assert_contains "$out" "no usable claude windows" "the reason is one plain line"
+  pass "fm-usage-warner: read prints the windows or the reason it cannot"
+}
+
 test_notification_sound_preference() {
   local home fakebin notify_log out mode
   home=$(make_home sound-preference)
@@ -606,6 +621,7 @@ test_quota_axi_missing_is_reported_once
 test_jq_missing_is_reported
 test_malformed_quota_axi_output_is_reported
 test_slow_quota_axi_is_reported_as_a_timeout
+test_read_prints_windows_or_a_reason
 test_read_bound_fits_a_lowered_check_timeout
 test_no_room_for_a_read_is_recorded_as_not_measured
 test_unconfigured_invocation_ignores_unused_environment

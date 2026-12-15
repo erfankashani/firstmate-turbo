@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [lean Claude launches](#lean-claude-launches-configclaude-lean), [warm window](#warm-window-configwarm-window), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [short memory](#short-memory-configshort-memory), [compaction rules](#compaction-rules-configcompact-rules-configworker-compact-rules), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), [dashboard homes](#dashboard-homes-configdashboard-homes), and [scripted checks](#scripted-checks-configscripted-checks) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [short memory](#short-memory-configshort-memory), [compaction rules](#compaction-rules-configcompact-rules-configworker-compact-rules), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), [dashboard homes](#dashboard-homes-configdashboard-homes), [artifact header](#artifact-header-dataartifacts), [retro](#retro-configschedulesretro), and [scripted checks](#scripted-checks-configscripted-checks) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -169,6 +169,69 @@ The optional local, gitignored `config/dashboard-homes` file adds other firstmat
 A listed path that is not a firstmate home is reported on the page rather than skipped silently.
 The server listens on `127.0.0.1` port 8770 (`FM_DASHBOARD_PORT` overrides it) and only reads.
 The file is not inherited by secondmate homes.
+
+## Artifact header (data/artifacts)
+
+The dashboard's Artifacts tab lists every `.md` and `.html` file under a home's `data/artifacts/` (any depth), each task report `data/<id>/report.md`, and each task board `data/<id>/*.html`.
+Files that are symlinks out of `data/` are skipped, and the server returns only files in that list.
+A header block at the top of a file sets its metadata:
+
+- Markdown: a `---` front-matter block of `key: value` lines.
+- HTML: a first comment whose opening line is `<!-- artifact`, then `key: value` lines, then `-->`.
+
+Keys, all optional:
+
+- `title`: the list title.
+- `date`: `YYYY-MM-DD`.
+- `project`: a registered project name, or `general`.
+- `tags`: a list such as `[retro, daily]` or `retro, daily`, with or without `#`.
+- `summary`: one line.
+
+Missing keys are inferred: the title from the first Markdown H1 or the HTML `<title>` (else the file name), the date from the file's mtime, and the project from the backlog `repo` of the task whose directory holds the file (else `general`).
+Task reports get the tag `scout`, task boards the tag `board`, and other files no tag.
+
+## Schedules (config/schedules)
+
+Scheduled work is one file per job in the local, gitignored `config/schedules/<name>` directory; an absent directory means nothing is scheduled.
+The same file is what the dashboard's Schedules tab shows and what the shared runner executes, so the list cannot drift from what runs.
+One `key=value` per line, `#` starting a comment line, the last value of a key wins; the file name is the job name (lowercase letters, digits, dot, dash, underscore):
+
+- `summary`: one line shown on the tab.
+- `scope`: `firstmate` (the default) or `project:<name>` for a project in `data/projects.md`.
+- `cadence` (required): `hourly`, `daily`, or `weekly:<Mon..Sun>`.
+- `enabled`: `yes` (the default) or `no`.
+- `run` (required): the command the runner executes with `bash -c`, working directory and `FM_HOME` set to the home, `bin/` first on `PATH`.
+- Any other key is the job's own setting, read by the job itself.
+
+`bin/fm-schedule.sh tick` is the one hourly timer per home.
+A launchd `StartInterval` job fires once on wake after the laptop sleeps, so the first tick after it opens is the one that tries.
+It runs every enabled job that is due and records the last attempt in `state/schedules/<name>.last` (time, `run`, `skip` or `error`, and a one-line reason); a failing job never stops the others, and a job that runs longer than 15 minutes is recorded as an error.
+A `daily` or `weekly` job counts as done once it has a `run` for the current period (since local midnight, or since the most recent configured weekday), so a skipped or failed attempt is retried at the next tick and a missed week is caught up; an `hourly` job runs at most once per 50 minutes.
+A job decides for itself whether to do its work: exit 0 is a `run`, a nonzero exit is an `error` with the last output line as the reason, and an output line `decision: skip - <reason>` is a `skip` with that reason (a `decision: <word> - <reason>` line otherwise supplies the reason of a `run`).
+A job with its own extra due rule is therefore a handler that prints that skip line.
+`tick --dry-run` lists what is due without running or recording anything, and `list` prints the timer status and every job with its last and next run.
+`install-launchd` renders [`docs/examples/schedule-launchd.plist`](examples/schedule-launchd.plist) for this home into `~/Library/LaunchAgents` and loads it, capturing the current `PATH`; `uninstall-launchd` removes it.
+Nothing installs the timer on its own, and a new schedule needs a new file, never a new launchd job.
+The Schedules tab is read-only: it lists each job with its last run and an approximate next run, flags a malformed file as an error row, shows a banner when the timer is not installed or not loaded, and lists captain holds deferred to a future date under "Wakes later".
+Changes are made by asking firstmate to edit the file.
+
+## Retro (config/schedules/retro)
+
+The retro is a scheduled scout that reviews what the fleet did since the last retro and reports patterns in the ways of working.
+`.agents/skills/retro/SKILL.md` owns how firstmate dispatches it and how the scout works; its reports are artifacts under `data/artifacts/retro/` (see [Artifact header](#artifact-header-dataartifacts)).
+It is the first [scheduled job](#schedules-configschedules): copy [`docs/examples/schedule-retro`](examples/schedule-retro) to `config/schedules/retro` to turn it on, and an absent file means the retro is off.
+This replaces the earlier `config/retro` file and its own launchd job: move its three keys into the schedule file, which is no longer read from `config/retro`.
+The file's `run` line is `fm-retro.sh tick --explain` with `cadence=daily`, and its job-specific keys are:
+
+- `quiet_minutes` (default 15, `0` disables): no real message in main's session for this long, by the same definition as [short memory](#short-memory-configshort-memory); headless supervision sessions do not count.
+  Workers never gate the retro, live or idle: the digest reviews only tasks that settled (done, failed, ready, cancelled, or finished in the backlog) since the last completed retro, and a task still being worked on is picked up by the first retro after it settles.
+  Chat activity is read from the home's Claude session log, so it is detected on Claude Code only.
+- `max_used_percent` (default 80): the retro runs only while both the Claude `five_hour` and `seven_day` windows are at or under this percent used.
+  Usage is read through `bin/fm-usage-warner.sh read`, the single quota-axi reader; an unreadable quota means do not run.
+- `weekly_day` (default `Mon`): the weekday on which the tick also asks for the weekly recap.
+
+`bin/fm-retro.sh tick` applies those gates and, when they hold, posts one inbox note naming the retro skill; it is silent unless `--explain` asks for the decision and its reason, and `--dry-run` decides without posting.
+It records what it posted in `state/retro.posted`, so a period is never posted twice, and `bin/fm-retro.sh complete` records finished retros in `state/retro.done`; the last completed daily is the watermark where the next digest window starts, so a missed day is covered by the next retro.
 
 ## Calm preference (config/calm)
 
@@ -1964,7 +2027,7 @@ The flag is inherited by secondmate homes.
 | --- | --- | --- |
 | `rules` | `on` | `off` delivers every notification to main as before. |
 | `fresh` | `on` | `off` never clears the main session. |
-| `idle-seconds` | `2700` | How long main must sit idle before a fresh session. |
+| `idle-seconds` | `2700` | How long main must sit idle (no real message) before a fresh session. |
 | `min-context-tokens` | `100000` | A smaller conversation is kept. |
 
 ### Script rules
@@ -1991,7 +2054,9 @@ The new session's start digest carries a HANDOFF section with that note, the lat
 The script's header owns usage and the refusals.
 `bin/fm-short-memory.sh reset-now` runs the same steps at once, for measurements.
 
-The idle clock starts at the newest park, and no park runs while nothing is under way, so an idle home with an empty fleet is not cleared automatically.
+The idle clock runs from the last real message in main's own transcript: the latest captain-typed message or the end of main's reply to it.
+Tool results, hook feedback, task notifications, operational-input lines, and automated wake turns do not count, and a park that began earlier does not shorten it.
+No park runs while nothing is under way, so an idle home with an empty fleet is not cleared automatically.
 A fresh session replaces [warm-cache compaction](#warm-cache-compaction-configwarm-compact) of the primary while `fresh` is on.
 
 ## Compaction rules (config/compact-rules, config/worker-compact-rules)
@@ -4010,6 +4075,9 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 Runtime tuning via environment variables (defaults shown):
 
 The [SSH transport header](../bin/fm-on.sh) owns the defaults and accepted values for `FM_SSH_CONNECT_TIMEOUT`, `FM_SSH_ALIVE_INTERVAL`, and `FM_SSH_ALIVE_COUNT_MAX`.
+
+Local [`bin/fm-lint.sh`](../bin/fm-lint.sh) runs cap each ShellCheck process's resident memory at `FM_LINT_LOCAL_RSS_MIB` (default a quarter of physical RAM divided by `FM_LINT_JOBS`) and retry a capped root without source following; CI keeps its enforced bounds.
+The script header owns the guard, its `FM_LINT_GUARD_POLL` interval, and the failure behavior.
 
 Pi worker model-stream observation is optional.
 Set `FM_STREAM_SILENT_MAX_SECS=300` before launching workers and their watcher to inspect a foreground request that stops producing substantive content for five minutes.

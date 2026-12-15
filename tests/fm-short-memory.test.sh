@@ -244,6 +244,45 @@ test_reset_refusals() {
   pass "short memory: a reset stops without clearing when it cannot be sure"
 }
 
+# A transcript line: <type> <iso time> [jq-object of extra fields].
+tline() {  # <user|assistant> <time> <content json> [extra json]
+  local extra=${4:-}
+  jq -cn --arg t "$1" --arg ts "$2" --argjson c "$3" --argjson x "${extra:-null}" \
+    '{type:$t,timestamp:$ts,message:{role:$t,content:$c}} + ($x // {})'
+}
+
+last_real() { fm_short_memory_last_real_message "$1"; }
+
+test_last_real_message_ignores_automated_turns() {
+  local f=$TMP_ROOT/t.jsonl cap=2026-12-15T10:00:00Z now
+  {
+    tline user 2026-12-15T09:00:00Z '"old ask"' '{"origin":{"kind":"human"}}'
+    tline assistant 2026-12-15T09:00:30Z '[{"type":"text","text":"ok"}]'
+    tline user "$cap" '"later ask"' '{"origin":{"kind":"human"}}'
+    tline user 2026-12-15T10:00:05Z '[{"type":"tool_result","content":"x"}]'
+    tline user 2026-12-15T10:00:06Z '[{"type":"text","text":"skill"}]' '{"isMeta":true}'
+    tline assistant 2026-12-15T10:00:40Z '[{"type":"text","text":"done"}]'
+    tline user 2026-12-15T10:30:00Z '"<task-notification>x"' '{"origin":{"kind":"task-notification"}}'
+    tline assistant 2026-12-15T10:30:10Z '[{"type":"text","text":"wake"}]'
+    tline user 2026-12-15T10:40:00Z '": Firstmate operational input waiting: read x"' '{"origin":{"kind":"human"}}'
+    tline assistant 2026-12-15T10:40:09Z '[{"type":"text","text":"handled"}]'
+    tline user 2026-12-15T10:50:00Z '"Stop hook feedback: x"' '{"origin":{"kind":"human"}}'
+    tline assistant 2026-12-15T10:50:09Z '[{"type":"text","text":"again"}]'
+  } > "$f"
+  assert_equals "$(date -u -d 2026-12-15T10:00:40Z +%s 2>/dev/null || date -u -j -f %Y-%m-%dT%H:%M:%SZ 2026-12-15T10:00:40Z +%s)" "$(last_real "$f")" \
+    "the reply to the last captain message ends the clock, wake turns do not extend it"
+  # A captain message inside a long park keeps the clock recent; only wake turns follow it.
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  {
+    tline user 2026-12-15T09:00:00Z '"old"' '{"origin":{"kind":"human"}}'
+    tline user "$now" '"fresh"' '{"origin":{"kind":"human"}}'
+    tline user 2026-12-15T11:00:00Z '"<task-notification>x"' '{"origin":{"kind":"task-notification"}}'
+  } > "$f"
+  [ $(($(date +%s) - $(last_real "$f"))) -lt 60 ] || fail "a recent captain message did not keep the idle clock recent"
+  assert_equals "" "$(last_real "$TMP_ROOT/absent.jsonl")" "no transcript means no answer"
+  pass "short memory: the last real message ignores tool results, hook feedback, notifications and wake turns"
+}
+
 test_switch_file
 test_r1_empty_rearm
 test_r2_quiet_worker
@@ -253,3 +292,4 @@ test_r8_recovered_blip
 test_reset_records_hands_off_and_matches
 test_reset_logs_a_loss
 test_reset_refusals
+test_last_real_message_ignores_automated_turns

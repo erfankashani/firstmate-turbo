@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only local web dashboard: workers, captain holds and token usage.
+"""Read-only local web dashboard: workers, captain holds, token usage and artifacts.
 
 Started by bin/fm-dashboard.sh. Serves bin/fm-dashboard.html and /api/state on
 127.0.0.1 only. It never writes into a firstmate home, never signals a process
@@ -7,6 +7,15 @@ and never calls a model.
 
 The machine readout (CPU, load, memory, swap) comes from /proc on Linux and
 from ps, sysctl and vm_stat on macOS, read on the same background refresh.
+
+Schedules are each home's config/schedules/ files and the last-run records of
+bin/fm-schedule.sh (docs/configuration.md "Schedules"), read through that script's own
+parser, with whether the shared timer is loaded and the captain holds set to wake later.
+
+Artifacts are the .md and .html files under each home's data/artifacts/, plus task
+reports and boards (data/<id>/report.md, data/<id>/*.html). A header block at the
+top of a file (docs/configuration.md "Artifact header") sets title, date, project,
+tags and summary; a file without one gets them inferred. Only indexed files are served.
 
 Homes shown: FM_HOME, the paths in its gitignored config/dashboard-homes, and its
 registered local secondmates (from the fleet snapshot). Slow data (fleet
@@ -18,6 +27,7 @@ import concurrent.futures
 import functools
 import glob
 import http.server
+import importlib.util
 import json
 import os
 import re
@@ -26,10 +36,15 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from datetime import datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 BIN = os.path.join(ROOT, "bin")
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location("fm_schedule", os.path.join(BIN, "fm-schedule.py"))
+schedule = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(schedule)
 USER_HOME = os.path.expanduser("~")
 SNAPSHOT_TTL, USAGE_TTL, MACHINE_TTL = 60, 5, 5
 WEEK = 7 * 86400
@@ -60,12 +75,12 @@ def price(model, inp, out, read, write5, write1):
     return usd * factor if limit and inp + read + write5 + write1 > limit else usd
 
 
-def read_text(path, tail=None):
+def read_text(path, tail=None, head=None):
     try:
         with open(path, "rb") as f:
             if tail:
                 f.seek(max(0, os.fstat(f.fileno()).st_size - tail))
-            return f.read().decode("utf-8", "replace")
+            return f.read(head).decode("utf-8", "replace")
     except OSError:
         return ""
 
@@ -647,6 +662,89 @@ class Machine:
                 "swap_used": swap, "swap_total": swap_total, "strained": strained}
 
 
+# ---------------------------------------------------------------- artifacts
+
+HEADER_KEYS = ("title", "date", "project", "tags", "summary")
+MD_HEADER = re.compile(r"\A---[ \t]*\n(.*?\n)---[ \t]*(?:\n|\Z)", re.S)
+HTML_HEADER = re.compile(r"\A\s*<!--[ \t]*artifact[ \t]*\n(.*?)-->[ \t]*\n?", re.S)
+BACKLOG_REPO = re.compile(r"^- \[.\] (\S+) - .*\(repo: ([^)]+)\)", re.M)
+
+
+def parse_header(text, html):
+    """(fields, body) of an artifact: the header block's known keys and the text after it."""
+    m = (HTML_HEADER if html else MD_HEADER).match(text)
+    if not m:
+        return {}, text
+    fields = {}
+    for line in m[1].splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key.strip().lower() in HEADER_KEYS:
+            fields[key.strip().lower()] = value.strip().strip("\"'")
+    if "tags" in fields:
+        words = re.split(r"[,\s]+", fields["tags"].strip("[]"))
+        fields["tags"] = list(dict.fromkeys(w.lstrip("#").lower() for w in words if w.lstrip("#")))
+    return fields, text[m.end():]
+
+
+def artifact_paths(home):
+    """(path, task id or None) for every candidate file in a home's data directory."""
+    data = os.path.join(glob.escape(home), "data")
+    for path in glob.glob(os.path.join(data, "artifacts", "**", "*"), recursive=True):
+        if path.endswith((".md", ".html")):
+            yield path, None
+    for path in glob.glob(os.path.join(data, "*", "report.md")) + glob.glob(os.path.join(data, "*", "*.html")):
+        task = os.path.basename(os.path.dirname(path))
+        if task != "artifacts":
+            yield path, task
+
+
+def artifact_repos(home):
+    return {m[1]: m[2].strip() for name in ("backlog.md", "done-archive.md")
+            for m in BACKLOG_REPO.finditer(read_text(os.path.join(home, "data", name)))}
+
+
+def artifacts(homes, labels):
+    """One record per indexed artifact, newest first. The id is what the server accepts back."""
+    out = []
+    for home in homes:
+        data = os.path.realpath(os.path.join(home, "data"))
+        repos = artifact_repos(home)
+        for path, task in artifact_paths(home):
+            real = os.path.realpath(path)
+            if not os.path.isfile(real) or not real.startswith(data + os.sep):
+                continue
+            html = real.endswith(".html")
+            fields, body = parse_header(read_text(real, head=16384), html)
+            title = re.search(r"<title>([^<]+)</title>" if html else r"^#[ \t]+(.+)$", body, re.M | re.I)
+            mtime = os.path.getmtime(real)
+            date = fields.get("date", "")
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+                date = time.strftime("%Y-%m-%d", time.localtime(mtime))
+            project = fields.get("project") or (home_repo(home, repos.get(task)) if task else None) or "general"
+            tags = fields.get("tags") or ([("board" if html else "scout")] if task else [])
+            out.append({"id": "%s/%s" % (labels[home], os.path.relpath(path, os.path.join(home, "data"))),
+                        "home": labels[home], "kind": "html" if html else "md", "date": date, "mtime": mtime,
+                        "title": fields.get("title") or (title[1].strip() if title else os.path.splitext(os.path.basename(path))[0]),
+                        "project": project, "tags": tags, "summary": fields.get("summary", ""), "path": real})
+    return sorted(out, key=lambda a: (a["date"], a["mtime"]), reverse=True)
+
+
+# ---------------------------------------------------------------- schedules
+
+def schedules(homes, labels, snapshots):
+    """Schedule records, each home's timer status (only for a home that has schedules) and dated holds."""
+    rows, timers, wakes = [], [], []
+    for home in homes:
+        found = schedule.load(home)
+        for r in found:
+            scope = r.get("scope") or ""
+            rows.append(dict(r, home=labels[home], run=None, project=scope[8:] if scope.startswith("project:") else "firstmate"))
+        if found:
+            timers.append({"home": labels[home], "status": schedule.timer_status(home)})
+        wakes += [h for h in holds(home, labels[home], snapshots.data.get(home)) if h["bucket"] == "dated"]
+    return {"schedules": rows, "timers": timers, "wakes": sorted(wakes, key=lambda h: h["until"] or "")}
+
+
 # ---------------------------------------------------------------- server
 
 class Dashboard:
@@ -677,6 +775,18 @@ class Dashboard:
                 "unread_homes": [labels[h] for h in homes if h not in self.snapshots.data],
                 "workers": cards, "holds": held, "usage": usage, "machine": machine, "errors": errors}
 
+    def artifacts(self):
+        homes, _ = self.homes.all()
+        return artifacts(homes, home_labels(homes))
+
+    def schedules(self):
+        homes, _ = self.homes.all()
+        return schedules(homes, home_labels(homes), self.snapshots)
+
+    def artifact(self, ident):
+        """The indexed artifact with this id, or None: nothing else is ever read."""
+        return next((a for a in self.artifacts() if a["id"] == ident), None)
+
 
 def make_handler(dashboard, hosts):
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -684,24 +794,41 @@ def make_handler(dashboard, hosts):
             # A foreign Host means another web page reached us through DNS rebinding.
             if self.headers.get("Host") not in hosts:
                 return self.reply(403, "text/plain", "forbidden host\n")
-            path = self.path.split("?", 1)[0]
+            path, _, query = self.path.partition("?")
+            ident = urllib.parse.parse_qs(query).get("id", [""])[0]
             if path == "/":
                 return self.reply(200, "text/html", read_text(os.path.join(BIN, "fm-dashboard.html")))
             if path == "/api/state":
                 return self.reply(200, "application/json", json.dumps(dashboard.state()))
+            if path == "/api/artifacts":
+                return self.reply(200, "application/json", json.dumps(
+                    [{k: v for k, v in a.items() if k != "path"} for a in dashboard.artifacts()]))
+            if path == "/api/schedules":
+                return self.reply(200, "application/json", json.dumps(dashboard.schedules()))
+            if path in ("/api/artifact", "/artifact/raw"):
+                found = dashboard.artifact(ident)
+                if not found:
+                    return self.reply(404, "text/plain", "not found\n")
+                text = read_text(found["path"])
+                if path == "/artifact/raw":  # runs in a sandboxed frame with no network and no dashboard origin
+                    return self.reply(200, "text/html", parse_header(text, True)[1],
+                                      "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
+                                      "style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'")
+                meta = {k: v for k, v in found.items() if k != "path"}
+                return self.reply(200, "application/json", json.dumps(dict(meta, body=parse_header(text, found["kind"] == "html")[1])))
             if path == "/api/ping":
                 return self.reply(200, "text/plain", "firstmate-dashboard %d %s\n" % (os.getpid(), dashboard.homes.main))
             return self.reply(404, "text/plain", "not found\n")
 
-        def reply(self, code, kind, body):
+        def reply(self, code, kind, body, csp=None):
             data = body.encode("utf-8", "replace")
             self.send_response(code)
             self.send_header("Content-Type", kind + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
-                             "style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'")
+            self.send_header("Content-Security-Policy", csp or "default-src 'none'; script-src 'unsafe-inline'; "
+                             "style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(data)
 

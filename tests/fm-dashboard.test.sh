@@ -2,7 +2,7 @@
 # Behavior tests for the local web dashboard (bin/fm-dashboard.sh and .py):
 # launcher lifecycle, request guards, worker and captain-hold collection across
 # homes, usage attribution and pricing from fixture session logs, and the
-# machine readout.
+# machine readout, the artifact index, and the schedules and wakes-later endpoint.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -67,9 +67,17 @@ write_fixture() {
 
 ## Queued
 - [ ] call-me - Merge call on the thing (repo: app) (kind: captain) (since 2026-01-01) (hold: decide it) (hold-kind: captain)
+- [ ] wake-me - Revisit the retro cadence (repo: app) (kind: captain) (since 2026-01-01) (hold: later) (hold-kind: captain) (hold-until: 2099-01-01)
 
 ## Done
 MD
+  printf '# Projects\n\n- app [direct-PR] - the app\n' > "$MAIN/data/projects.md"
+  mkdir -p "$MAIN/config/schedules" "$MAIN/state/schedules" "$MATE/config/schedules"
+  printf 'summary=Daily retro\ncadence=daily\nrun=true\n' > "$MAIN/config/schedules/retro"
+  printf 'summary=Scoped <b>x</b>\nscope=project:app\ncadence=weekly:Mon\nenabled=no\nrun=true\n' > "$MAIN/config/schedules/app-sweep"
+  printf 'cadence=yearly\nrun=true\n' > "$MAIN/config/schedules/broken"
+  printf '%s skip busy: 2 workers working\n' "$now" > "$MAIN/state/schedules/retro.last"
+  printf 'cadence=hourly\nrun=true\n' > "$MATE/config/schedules/mate-job"
   touch "$MAIN/state/.lock"
 
   python3 -I - "$HOME" "$MAIN" "$TURBO" <<'PY'
@@ -180,9 +188,27 @@ test_workers_and_holds() {
       and [.pipe[].n] == ["intent", "review"] and .run_status == "running"' "a worker's note, steps and review"
   check "$json" '.workers[] | select(.task == "bare") | .project == "unknown" and .model == null and .steps == [] and .state != null' \
     "a record with missing fields still shows"
-  check "$json" '.holds | length == 1 and .[0].id == "call-me" and .[0].project == "app"
-    and .[0].reason == "decide it" and (.[0].bucket == "aged" or .[0].bucket == "live")' "the captain hold"
+  check "$json" '.holds | length == 2 and ([.[] | select(.id == "call-me")] | .[0].project == "app"
+    and .[0].reason == "decide it" and (.[0].bucket == "aged" or .[0].bucket == "live"))' "the captain hold"
+  check "$json" '[.holds[] | select(.id == "wake-me")] | .[0].bucket == "dated" and .[0].until == "2099-01-01"' "the deferred hold is dated"
   pass "dashboard: workers and captain holds from every home"
+}
+
+test_schedules() {
+  local json status
+  json=$(curl -fsS --noproxy '*' "$URL/api/schedules") || fail "no schedules endpoint"
+  status=not\ installed
+  [ "$(uname)" = Darwin ] || status=unsupported
+  check "$json" '[.schedules[] | select(.home == "main") | .name] == ["app-sweep", "broken", "retro"]' "one record per file, malformed ones included"
+  check "$json" '.schedules[] | select(.name == "retro") | .project == "firstmate" and .enabled and .cadence == "daily" and .summary == "Daily retro"
+    and .last.decision == "skip" and .last.reason == "busy: 2 workers working" and (.next | type == "number") and .run == null' "an enabled firstmate job with its last run"
+  check "$json" '.schedules[] | select(.name == "app-sweep") | .project == "app" and (.enabled | not) and .next == null' "a disabled project job has no next run"
+  check "$json" '.schedules[] | select(.name == "broken") | (.error | test("cadence")) and .project == "firstmate"' "a malformed file is an error row"
+  check "$json" '[.schedules[] | select(.home == "mate-home")] | length == 1' "a second mate's home has its own schedules"
+  check "$json" "[.timers[] | .status] == [\"$status\", \"$status\"]" "each home with schedules reports its timer"
+  check "$json" '.wakes | length == 1 and .[0].id == "wake-me" and .[0].title == "Revisit the retro cadence" and .[0].until == "2099-01-01"' "captain holds deferred to a date wake later"
+  [ ! -e "$MAIN/state/schedules/app-sweep.last" ] || fail "reading schedules wrote a record"
+  pass "dashboard: schedules, timer status and deferred holds are served, read-only"
 }
 
 test_usage() {
@@ -221,7 +247,7 @@ test_projects_are_named_by_repo() {
   check "$json" '[.workers[] | select(.task != "bare") | {(.task): .project}] | add
     == {"ship-task": "app", "side-task": "app-turbo", "mate-task": "app"}' \
     "workers go under their forge repo, or the clone name without one"
-  check "$json" '[.holds[] | {(.id): .project}] | add == {"call-me": "app", "turbo-call": "app-turbo"}' \
+  check "$json" '[.holds[] | {(.id): .project}] | add == {"call-me": "app", "wake-me": "app", "turbo-call": "app-turbo"}' \
     "holds go under their forge repo"
   check "$json" '[.usage.session.rows[] | select(.task == "side-task") | .project] == ["app-turbo"]' \
     "usage goes under the same repo, so its chip is not empty"
@@ -288,6 +314,51 @@ PY
   pass "dashboard: the machine readout is sane here and names each strain"
 }
 
+test_artifacts() {
+  local json code raw
+  mkdir -p "$MAIN/data/artifacts/retro/daily" "$MAIN/data/old-scout" "$TURBO/data/artifacts"
+  printf -- '---\ntitle: Daily retro\ndate: 2026-02-03\nproject: general\ntags: [#Retro, daily]\nsummary: One line.\n---\n# Heading\n\nBody text.\n' \
+    > "$MAIN/data/artifacts/retro/daily/2026-02-03.md"
+  printf '<!-- artifact\ntitle: Board\ndate: not-a-date\ntags: design board\n-->\n<p>board</p>\n' > "$MAIN/data/artifacts/board.html"
+  printf '# Found it\n\nNo header here.\n' > "$MAIN/data/old-scout/report.md"
+  touch -t 202601021200 "$MAIN/data/old-scout/report.md"
+  printf '<title>Plain board</title>' > "$MAIN/data/old-scout/plain.html"
+  printf -- '- [x] old-scout - Old (repo: app) (kind: scout) (reported 2026-01-02)\n' > "$MAIN/data/done-archive.md"
+  printf 'no title\n' > "$TURBO/data/artifacts/note.md"
+  ln -s "$MAIN/state/ship-task.meta" "$MAIN/data/artifacts/leak.md"
+
+  json=$(curl -fsS --noproxy '*' "$URL/api/artifacts") || fail "no artifact list"
+  check "$json" 'map(select(.id == "main/artifacts/retro/daily/2026-02-03.md")) | .[0]
+    | .title == "Daily retro" and .date == "2026-02-03" and .project == "general" and .tags == ["retro","daily"]
+      and .summary == "One line." and .kind == "md" and (has("path") | not)' "a Markdown header sets the fields"
+  check "$json" 'map(select(.id == "main/artifacts/board.html")) | .[0]
+    | .title == "Board" and .tags == ["design","board"] and .kind == "html" and (.date | test("^\\d{4}-\\d{2}-\\d{2}$"))' \
+    "an HTML header sets the fields and a bad date falls back to the file time"
+  check "$json" 'map(select(.id == "main/old-scout/report.md")) | .[0]
+    | .title == "Found it" and .date == "2026-01-02" and .project == "app" and .tags == ["scout"]' \
+    "a headerless task report is inferred from its H1, mtime and backlog repo"
+  check "$json" 'map(select(.id == "main/old-scout/plain.html")) | .[0] | .title == "Plain board" and .tags == ["board"]' \
+    "a headerless task board takes its title from the page"
+  check "$json" 'map(select(.id == "turbo/artifacts/note.md")) | .[0] | .title == "note" and .project == "general" and .tags == []' \
+    "a headerless artifact in another home is general and takes its file name"
+  check "$json" 'map(.id) | index("main/artifacts/leak.md") == null' "a symlink out of data is not indexed"
+  check "$json" '[.[].date] == ([.[].date] | sort | reverse)' "newest first"
+
+  raw=$(curl -fsS --noproxy '*' "$URL/api/artifact?id=main/artifacts/retro/daily/2026-02-03.md" | jq -r .body)
+  assert_equals "$(printf '# Heading\n\nBody text.\n')" "$raw" "the opened body has no header block"
+  raw=$(curl -fsS --noproxy '*' -D - "$URL/artifact/raw?id=main/artifacts/board.html")
+  assert_contains "$raw" "<p>board</p>" "the HTML artifact is served without its header"
+  assert_contains "$raw" "sandbox allow-scripts" "the HTML artifact is sandboxed"
+  case "$raw" in *artifact*title*) fail "the header comment leaked into the page" ;; esac
+  for id in "main/artifacts/leak.md" "main/../state/ship-task.meta" "../state/ship-task.meta" "main/artifacts" "" "$MAIN/state/ship-task.meta"; do
+    for path in api/artifact artifact/raw; do
+      code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --get --data-urlencode "id=$id" "$URL/$path")
+      assert_equals 404 "$code" "$path refuses the id '$id'"
+    done
+  done
+  pass "dashboard: artifacts are indexed with headers or inferred, and only indexed files are served"
+}
+
 test_stop() {
   FM_HOME="$MAIN" "$DASH" stop >/dev/null || fail "stop failed"
   FM_HOME="$MAIN" "$DASH" status >/dev/null && fail "still running after stop"
@@ -297,8 +368,10 @@ test_stop() {
 write_fixture
 test_lifecycle_and_request_guards
 test_workers_and_holds
+test_schedules
 test_usage
 test_projects_are_named_by_repo
 test_transient_unknown_keeps_last_state
 test_machine_readout
+test_artifacts
 test_stop

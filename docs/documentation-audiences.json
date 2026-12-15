@@ -378,6 +378,10 @@
       "audience": "operator-current"
     },
     {
+      "path": "docs/turbo-setup.md",
+      "audience": "operator-current"
+    },
+    {
       "path": "docs/captain-hold-lifecycle.md",
       "audience": "maintainer-architecture"
     },
@@ -403,6 +407,14 @@
     },
     {
       "path": "docs/examples/usage-warner",
+      "audience": "operator-example"
+    },
+    {
+      "path": "docs/examples/schedule-retro",
+      "audience": "operator-example"
+    },
+    {
+      "path": "docs/examples/schedule-launchd.plist",
       "audience": "operator-example"
     },
     {
@@ -558,6 +570,10 @@
       "audience": "operator-current"
     },
     {
+      "path": "docs/turbo-setup.md",
+      "audience": "operator-current"
+    },
+    {
       "path": "docs/opencode-2-plugin-port-scope.md",
       "audience": "maintainer-verification"
     },
@@ -707,6 +723,10 @@
     },
     {
       "path": ".agents/skills/session-start-recovery/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
+      "path": ".agents/skills/retro/SKILL.md",
       "audience": "agent-runtime"
     },
     {

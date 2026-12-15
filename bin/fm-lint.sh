@@ -36,6 +36,8 @@
 #     changed, deleted, or renamed file is sourced by another canonical script
 #     (via `# shellcheck source=` on the merge-base tree), selection upgrades
 #     to the full canonical set.
+#     A plain local branch run never upgrades for a sourced helper: it stays
+#     on the changed files and leaves the source-aware sweep to CI.
 #   - Otherwise (an ordinary local branch with a real merge-base) it lints
 #     only the canonical-set files changed since that merge-base, including
 #     uncommitted local edits, via plain local `git diff` (no network, no
@@ -81,6 +83,17 @@
 # FM_LINT_REQUIRE_BOUNDS (a local developer lint, where hosts like macOS
 # cannot apply the address-space limit at all) each root still runs in its
 # own ShellCheck process with identical diagnostics, just unbounded.
+#
+# Without FM_LINT_REQUIRE_BOUNDS a local resident-memory guard replaces the
+# address-space limit macOS cannot apply: it polls each ShellCheck process's
+# RSS (ps) and kills the root above FM_LINT_LOCAL_RSS_MIB (default a quarter of
+# physical RAM divided by the worker count, so all workers together stay within
+# that quarter; 2048 MiB each on a 16 GB Mac). A killed root takes the memory
+# fallback below; a root that still exceeds the cap without sources fails with
+# reason=memory, and --fast or a higher FM_LINT_LOCAL_RSS_MIB is the way out.
+# FM_LINT_GUARD_POLL (default 0.2 seconds) sets the polling interval. A local
+# run (no explicit paths, not CI) diffs against origin/HEAD, the default
+# branch, so a fork whose mainline is not main is not diffed against main.
 #
 # If a source-following root exits with a memory failure, it is retried once
 # without --external-sources under the same memory limit and only the time
@@ -252,10 +265,27 @@ fm_lint_classify_root() {  # <rc> <root-stderr-file>
   esac
 }
 
+# Local resident-memory guard (macOS cannot apply ulimit -v): kill the root once
+# its RSS passes the cap, leaving a flag file for the memory-fallback retry.
+fm_lint_rss_guard() {  # <pid> <cap-kib> <flag-file>
+  local pid=$1 cap=$2 flag=$3 rss
+  while kill -0 "$pid" 2>/dev/null; do
+    rss=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+    case "$rss" in ''|*[!0-9]*) ;; *)
+      if [ "$rss" -gt "$cap" ]; then
+        : > "$flag"
+        kill -KILL "$pid" 2>/dev/null
+        return 0
+      fi ;;
+    esac
+    sleep "${FM_LINT_GUARD_POLL:-0.2}"
+  done
+}
+
 # Run one ShellCheck invocation under the given deadline and the per-root
 # address-space limit, returning its exit status in FM_LINT_LAST_RC.
 fm_lint_exec_root() {  # <path> <stdout-file> <stderr-file> <rss-file> <seconds> <args...>
-  local path=$1 root_out=$2 root_err=$3 rss_file=$4 seconds=$5 invocation_rc=0
+  local path=$1 root_out=$2 root_err=$3 rss_file=$4 seconds=$5 invocation_rc=0 guard_pid='' guard_flag
   shift 5
   if [ "${FM_LINT_INTERNAL_BOUNDED:-none}" != none ]; then
     # The watchdog runs in a process group of its own (the same setpgrp hop the
@@ -276,8 +306,23 @@ fm_lint_exec_root() {  # <path> <stdout-file> <stderr-file> <rss-file> <seconds>
   else
     "$FM_LINT_SHELLCHECK" "$@" -- "$path" > "$root_out" 2> "$root_err" &
     FM_LINT_WORKER_RUN_PID=$!
-    wait "$FM_LINT_WORKER_RUN_PID" || invocation_rc=$?
+    guard_flag="$rss_file.guard"
+    if [ "${FM_LINT_INTERNAL_RSS_CAP_KIB:-0}" -gt 0 ]; then
+      fm_lint_rss_guard "$FM_LINT_WORKER_RUN_PID" "$FM_LINT_INTERNAL_RSS_CAP_KIB" "$guard_flag" &
+      guard_pid=$!
+    fi
+    wait "$FM_LINT_WORKER_RUN_PID" 2>/dev/null || invocation_rc=$?
     FM_LINT_WORKER_RUN_PID=
+    if [ -n "$guard_pid" ]; then
+      kill "$guard_pid" 2>/dev/null
+      wait "$guard_pid" 2>/dev/null
+      # 251 is the GHC heap-exhaustion status the memory classifier already maps.
+      if [ -e "$guard_flag" ]; then
+        invocation_rc=251
+        printf 'fm-lint: %s stopped at the local %s MiB resident-memory cap (raise FM_LINT_LOCAL_RSS_MIB or use --fast)\n' \
+          "$path" "$((FM_LINT_INTERNAL_RSS_CAP_KIB / 1024))" >> "$root_err"
+      fi
+    fi
   fi
   FM_LINT_LAST_RC=$invocation_rc
 }
@@ -845,6 +890,15 @@ fi
 # nonzero when neither is resolvable, which the caller treats as "no
 # merge-base found" and falls back to a full lint.
 fm_lint_changed_base_ref() {
+  local head_ref
+  # Locally the default branch is the base, so a fork whose mainline is not
+  # main is not diffed against an unrelated upstream main.
+  if [ "${FORCE_CHANGED:-0}" -eq 0 ] && [ "${GITHUB_ACTIONS:-}" != true ] && [ "${CI:-}" != true ] \
+    && head_ref=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) \
+    && git rev-parse --verify -q "$head_ref" >/dev/null 2>&1; then
+    printf '%s\n' "$head_ref"
+    return 0
+  fi
   if git rev-parse --verify -q origin/main >/dev/null 2>&1; then
     printf 'origin/main\n'
     return 0
@@ -1011,7 +1065,7 @@ else
       if fm_lint_definition_changed "$merge_base"; then
         printf 'fm-lint.sh: lint definition files changed; using full canonical lint\n' >&2
         full_lint=1
-      elif fm_lint_sourced_helper_changed "$merge_base"; then
+      elif [ "$FORCE_CHANGED" -eq 1 ] && fm_lint_sourced_helper_changed "$merge_base"; then
         printf 'fm-lint.sh: a sourced helper changed; using full canonical lint\n' >&2
         full_lint=1
       else
@@ -1156,6 +1210,17 @@ ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # above about 3 GiB resident are reduction candidates,
 # bin/fm-pending-reply-lib.sh first (its separate dedup fix is PR 5753).
 ROOT_MEMORY_KIB=${FM_LINT_ROOT_MEMORY_KIB:-12582912}
+# Local runs (no enforced bounds) cap each root's resident memory instead:
+# FM_LINT_LOCAL_RSS_MIB, default a quarter of physical RAM split across JOBS.
+RSS_CAP_KIB=0
+if [ "${FM_LINT_REQUIRE_BOUNDS:-0}" != 1 ]; then
+  case "${FM_LINT_LOCAL_RSS_MIB:-}" in
+    '') ram_b=$(sysctl -n hw.memsize 2>/dev/null || awk '/^MemTotal:/ { print $2 * 1024 }' /proc/meminfo 2>/dev/null)
+        RSS_CAP_KIB=$(( ${ram_b:-0} / 1024 / 4 / JOBS )) ;;
+    *[!0-9]*|0*) printf 'fm-lint.sh: FM_LINT_LOCAL_RSS_MIB must be a positive integer, got %s.\n' "$FM_LINT_LOCAL_RSS_MIB" >&2; exit 2 ;;
+    *) RSS_CAP_KIB=$((FM_LINT_LOCAL_RSS_MIB * 1024)) ;;
+  esac
+fi
 for bound_pair in \
   "FM_LINT_ROOT_SECONDS=$ROOT_SECONDS" \
   "FM_LINT_ROOT_GRACE=$ROOT_GRACE" \
@@ -1386,6 +1451,7 @@ fm_lint_run_worker() {  # <worker-index>
     FM_LINT_INTERNAL_EXCLUDE="$EXCLUDE_CODES"
     FM_LINT_INTERNAL_BOUNDED="$BOUND_MECH"
     FM_LINT_INTERNAL_MEMORY_KIB="$ROOT_MEMORY_KIB"
+    FM_LINT_INTERNAL_RSS_CAP_KIB="$RSS_CAP_KIB"
     FM_LINT_INTERNAL_ROOT_SECS="$ROOT_SECONDS"
     FM_LINT_INTERNAL_GRACE="$ROOT_GRACE"
     FM_LINT_INTERNAL_ROOTS_LOG="$ROOTS_LOG"

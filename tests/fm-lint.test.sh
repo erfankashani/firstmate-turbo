@@ -152,6 +152,110 @@ pinned_ready() {
   [ "$(shellcheck --version | awk '/^version:/ {print $2; exit}')" = "$REQUIRED" ]
 }
 
+# A fake sysctl and ps stand in for the machine's RAM and the root's resident
+# memory, so the guard tests need no real memory.
+fm_lint_stub_memory() {  # <fakebin> <ram-bytes> <rss-kib>
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" %s\n' "$2" > "$1/sysctl"
+  # Only a source-following root reads as heavy, so the no-source retry stays light.
+  cat > "$1/ps" <<SH
+#!/usr/bin/env bash
+if /bin/ps -o args= -p "\$4" 2>/dev/null | grep -q external-sources; then printf '%s\\n' $3; else printf '1000\\n'; fi
+SH
+  chmod +x "$1/sysctl" "$1/ps"
+}
+
+# A shellcheck that lingers three seconds when following sources and
+# finishes at once without them.
+fm_lint_stub_slow_follow_shellcheck() {  # <fakebin> <log>
+  cat > "$1/shellcheck" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = --version ]; then
+  printf 'ShellCheck - shell script analysis tool\nversion: 0.11.0\n'
+  exit 0
+fi
+follow=no
+for a in "\$@"; do [ "\$a" != --external-sources ] || follow=yes; done
+printf '%s\n' "\$follow" >> "$2"
+[ "\$follow" = no ] || for _ in \$(seq 30); do sleep 0.1; done
+exit 0
+SH
+  chmod +x "$1/shellcheck"
+}
+
+# fm_lint_rss_run <tmp> <fakebin> <rss-kib> <jobs> [env...]: one heavy-follow
+# lint run against a 16 GiB fake machine; prints the combined output.
+fm_lint_rss_run() {
+  local tmp=$1 fakebin=$2 rss=$3 jobs=$4
+  shift 4
+  fm_lint_stub_memory "$fakebin" 17179869184 "$rss"
+  PATH="$fakebin:$PATH" FM_LINT_JOBS="$jobs" FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_GUARD_POLL=0.05 \
+    env "$@" "$LINT" bin/fm-install-shellcheck.sh 2>&1
+}
+
+test_local_rss_guard_stops_a_heavy_root_and_falls_back() {
+  local tmp fakebin log out
+  tmp=$(fm_test_tmproot fm-lint-rss-guard)
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/follow.log"
+  : > "$log"
+  fm_lint_stub_slow_follow_shellcheck "$fakebin" "$log"
+  out=$(fm_lint_rss_run "$tmp" "$fakebin" 5000000 1 X=1) || fail "a guarded heavy root did not pass through the fallback"$'\n'"$out"
+  [ "$(cat "$log")" = "$(printf 'yes\nno')" ] || fail "the guard did not retry without source following"$'\n'"$(cat "$log")"
+  assert_contains "$out" "hit the memory ceiling with --external-sources" "the guard stop was not reported"
+  pass "fm-lint.sh local RSS guard stops a heavy root and takes the no-source fallback"
+}
+
+test_local_rss_cap_splits_across_jobs_and_honors_override() {
+  local tmp fakebin log out
+  tmp=$(fm_test_tmproot fm-lint-rss-cap)
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/follow.log"
+  : > "$log"
+  fm_lint_stub_slow_follow_shellcheck "$fakebin" "$log"
+  # 16 GiB RAM: a quarter is 4096 MiB for one worker and 2048 MiB for two.
+  out=$(fm_lint_rss_run "$tmp" "$fakebin" 3000000 1 X=1) || fail "1 job tripped below its 4096 MiB cap"$'\n'"$out"
+  assert_not_contains "$out" "memory ceiling" "one job tripped below its quarter-of-RAM cap"
+  out=$(fm_lint_rss_run "$tmp" "$fakebin" 3000000 2 X=1) || fail "2 jobs did not fall back at 2048 MiB"$'\n'"$out"
+  assert_contains "$out" "memory ceiling" "two jobs did not split the RAM budget"
+  out=$(fm_lint_rss_run "$tmp" "$fakebin" 3000000 2 FM_LINT_LOCAL_RSS_MIB=4000) || fail "override failed"$'\n'"$out"
+  assert_not_contains "$out" "memory ceiling" "FM_LINT_LOCAL_RSS_MIB was ignored"
+  out=$(fm_lint_rss_run "$tmp" "$fakebin" 3000000 2 FM_LINT_LOCAL_RSS_MIB=abc) && fail "a malformed FM_LINT_LOCAL_RSS_MIB was accepted"
+  pass "fm-lint.sh local RSS cap is RAM-derived, per job, and overridable"
+}
+
+test_local_rss_guard_leaves_a_light_root_alone() {
+  local tmp fakebin log out
+  tmp=$(fm_test_tmproot fm-lint-rss-light)
+  fakebin=$(fm_fakebin "$tmp")
+  log="$tmp/follow.log"
+  : > "$log"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+  fm_lint_stub_memory "$fakebin" 17179869184 1000
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=0 \
+    "$LINT" bin/fm-install-shellcheck.sh 2>&1) || fail "a light root failed under the guard"$'\n'"$out"
+  assert_not_contains "$out" "memory ceiling" "a light root tripped the guard"
+  pass "fm-lint.sh local RSS guard leaves a light root alone"
+}
+
+test_local_base_is_the_default_branch() {
+  local tmp fakebin mb_log out
+  tmp=$(fm_test_tmproot fm-lint-default-base)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  fm_lint_stub_shellcheck "$fakebin" "$tmp/sc.log"
+  mb_log="$tmp/mb.log"
+  : > "$mb_log"
+  out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 FM_TEST_GIT_BRANCH=feature \
+    FM_TEST_GIT_ORIGIN_HEAD=origin/turbo FM_TEST_GIT_MB_LOG="$mb_log" "$LINT" --list-files 2>&1) \
+    || fail "default-base selection failed"$'\n'"$out"
+  assert_contains "$(cat "$mb_log")" "merge-base origin/turbo HEAD" "local runs did not diff against the default branch"
+  : > "$mb_log"
+  PATH="$fakebin:$PATH" GITHUB_ACTIONS=true FM_LINT_JOBS=1 FM_TEST_GIT_BRANCH=feature \
+    FM_TEST_GIT_ORIGIN_HEAD=origin/turbo FM_TEST_GIT_MB_LOG="$mb_log" "$LINT" --changed --list-files >/dev/null 2>&1 || true
+  assert_not_contains "$(cat "$mb_log")" "origin/turbo" "CI base selection changed"
+  pass "fm-lint.sh local changed-file mode diffs against the default branch, CI unchanged"
+}
+
 test_now_ms_accepts_any_decimal_separator() {
   local helper name lib out
   for name in fm_lint_now_ms fm_timing_now_ms; do
@@ -297,7 +401,17 @@ case "$*" in
   "rev-parse --verify -q main")
     [ "${FM_TEST_GIT_HAS_MAIN:-1}" = 1 ] && exit 0 || exit 1
     ;;
+  "symbolic-ref -q --short refs/remotes/origin/HEAD")
+    [ -n "${FM_TEST_GIT_ORIGIN_HEAD:-}" ] || exit 1
+    printf '%s\n' "$FM_TEST_GIT_ORIGIN_HEAD"
+    exit 0
+    ;;
+  "rev-parse --verify -q "*)
+    [ "${4:-}" != "${FM_TEST_GIT_ORIGIN_HEAD:-none}" ] || exit 0
+    exit 1
+    ;;
   "merge-base "*)
+    [ -z "${FM_TEST_GIT_MB_LOG:-}" ] || printf '%s\n' "$*" >> "$FM_TEST_GIT_MB_LOG"
     if [ "${FM_TEST_GIT_MERGE_BASE_OK:-1}" = 1 ]; then
       printf '%s\n' "${FM_TEST_GIT_MERGE_BASE:-fakebase123}"
       exit 0
@@ -1180,6 +1294,20 @@ test_changed_flag_upgrades_when_a_sourced_helper_changes() {
   pass "fm-lint.sh --changed upgrades to full lint when a sourced helper changes"
 }
 
+test_local_run_does_not_upgrade_for_a_sourced_helper() {
+  local tmp fakebin listed diff_file
+  tmp=$(fm_test_tmproot fm-lint-local-helper)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  diff_file="$tmp/diff.nul"
+  fm_lint_write_diff_file "$diff_file" "bin/fm-wake-lib.sh"
+  listed=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_DIFF_FILE="$diff_file" \
+    "$LINT" --list-files 2>"$tmp/err")
+  [ "$listed" = "bin/fm-wake-lib.sh" ] || fail "a local run upgraded to the full set for a sourced helper: $listed"
+  pass "fm-lint.sh local runs stay on changed files when a sourced helper changes"
+}
+
 test_changed_flag_upgrades_when_a_sourced_helper_is_deleted() {
   local tmp fakebin listed expected status_file
   tmp=$(fm_test_tmproot fm-lint-deleted-helper)
@@ -1290,7 +1418,7 @@ test_local_exclusion_list_covers_every_no_external_sources_code() {
     i=$((i + 1))
     fm_lint_nox_one_root "$i" "$path" "$tmp/gcc" &
     batch=$((batch + 1))
-    if [ "$batch" -eq 4 ]; then
+    if [ "$batch" -eq 2 ]; then
       wait
       batch=0
     fi
@@ -2506,3 +2634,8 @@ test_changed_flag_upgrades_when_a_sourced_helper_is_renamed
 test_changed_flag_upgrades_when_a_lint_definition_is_renamed
 test_empty_changed_partition_is_a_successful_noop
 test_local_exclusion_list_covers_every_no_external_sources_code
+test_local_rss_guard_stops_a_heavy_root_and_falls_back
+test_local_rss_cap_splits_across_jobs_and_honors_override
+test_local_rss_guard_leaves_a_light_root_alone
+test_local_base_is_the_default_branch
+test_local_run_does_not_upgrade_for_a_sourced_helper

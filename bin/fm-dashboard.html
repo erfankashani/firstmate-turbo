@@ -43,6 +43,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-off
 .head{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;margin-bottom:12px}
 .chips,.seg{display:flex;flex-wrap:wrap;gap:6px}
 .chips{margin:0 0 16px}
+.chips[hidden]{display:none}
 .chip{background:none;border:1px solid var(--line);border-radius:99px;padding:3px 11px;font-size:13px;color:var(--mute)}
 .chip[aria-pressed="true"]{border-color:var(--accent);color:var(--text);background:rgba(108,182,255,.12)}
 .seg{gap:0;border:1px solid var(--line);border-radius:8px;overflow:hidden}
@@ -77,6 +78,8 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-off
 
 .item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;background:var(--card);border:1px solid var(--line);border-left:3px solid var(--wait);border-radius:8px;padding:12px 16px;margin-bottom:8px}
 .item.later{border-left-color:var(--track);background:none}
+.item.on{border-left-color:var(--ok)}
+.item.bad{border-left-color:var(--bad)}
 .item .side-info{text-align:right;font-size:12px;color:var(--mute);white-space:nowrap}
 .item .why,.item .title{grid-column:1;overflow-wrap:anywhere}
 .item .side-info{grid-column:2;grid-row:1 / span 3}
@@ -93,6 +96,38 @@ td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right;white-sp
 th:first-child,td:first-child{text-align:left;white-space:normal;overflow-wrap:anywhere;min-width:200px}
 tfoot td{font-weight:600;border-bottom:0;border-top:2px solid var(--line)}
 .share{height:4px;border-radius:2px;background:var(--accent);margin-top:4px}
+
+.filters{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-bottom:16px}
+.filters label{font-size:12px;color:var(--mute);display:flex;align-items:center;gap:6px}
+.filters input{font:inherit;font-size:13px;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:2px 6px}
+.tagset{display:inline-flex;border:1px solid var(--line);border-radius:99px;overflow:hidden;font-size:13px}
+.tagset button{background:none;border:0;padding:3px 10px;color:var(--mute)}
+.tagset button+button{border-left:1px solid var(--line);padding:3px 8px;color:var(--dim)}
+.tagset button:focus-visible{outline-offset:-2px}
+.tagset button[aria-pressed="true"]{color:var(--text);background:rgba(108,182,255,.12)}
+.tagset button+button[aria-pressed="true"]{background:rgba(240,112,112,.14);color:var(--bad)}
+.tagset.off>button:first-child{color:var(--bad);text-decoration:line-through}
+.art{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin-bottom:8px;color:var(--text)}
+.art:hover{border-color:var(--accent);text-decoration:none}
+.art .title{font-weight:600;overflow-wrap:anywhere}
+.art .side-info{text-align:right;font-size:12px;color:var(--mute);white-space:nowrap;grid-column:2;grid-row:1 / span 3}
+.art .why,.art .tags{grid-column:1}
+.tag{font-size:11px;border:1px solid var(--line);border-radius:99px;padding:0 8px;color:var(--mute);margin-right:4px}
+.back{display:inline-block;margin-bottom:12px;font-size:13px}
+.frame{width:100%;height:calc(100vh - 190px);min-height:480px;border:1px solid var(--line);border-radius:8px;background:#fff}
+.doc{max-width:860px;line-height:1.6;overflow-wrap:anywhere}
+.doc h1,.doc h2,.doc h3,.doc h4{margin:1.4em 0 .5em;line-height:1.3;letter-spacing:-.01em}
+.doc h1{font-size:22px}.doc h2{font-size:18px}.doc h3{font-size:15px}.doc h4{font-size:14px}
+.doc>:first-child{margin-top:0}
+.doc p,.doc ul,.doc ol,.doc pre,.doc blockquote,.doc .tablewrap{margin:0 0 12px}
+.doc ul,.doc ol{padding-left:22px}
+.doc li>ul,.doc li>ol{margin:0}
+.doc code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+.doc pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto}
+.doc pre code{background:none;border:0;padding:0}
+.doc blockquote{border-left:3px solid var(--line);padding-left:12px;color:var(--mute)}
+.doc hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+.doc th,.doc td{text-align:left;white-space:normal;min-width:0;vertical-align:top}
 
 @media (max-width:760px){
   .app{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr;margin:0;border:0;border-radius:0;min-height:100vh}
@@ -116,6 +151,8 @@ tfoot td{font-weight:600;border-bottom:0;border-top:2px solid var(--line)}
     <button class="nav" data-view="workers">Workers <span class="n" id="n-workers"></span></button>
     <button class="nav" data-view="waiting">Waiting on you <span class="n hot" id="n-waiting"></span></button>
     <button class="nav" data-view="usage">Usage <span class="n" id="n-usage"></span></button>
+    <button class="nav" data-view="artifacts">Artifacts <span class="n" id="n-artifacts"></span></button>
+    <button class="nav" data-view="schedules">Schedules <span class="n" id="n-schedules"></span></button>
     <section class="machine" id="machine" aria-label="Machine" aria-live="polite"></section>
     <footer>Read-only<br>Refreshes itself<br><span id="updated"></span></footer>
   </div></nav>
@@ -128,7 +165,7 @@ tfoot td{font-weight:600;border-bottom:0;border-top:2px solid var(--line)}
 </div>
 
 <script>
-let D = null, lost = false, drawn = '';
+let D = null, A = null, B = null, S = null, lost = false, drawn = '';
 const $ = id => document.getElementById(id);
 // Every record value reaches the page as a text node or an attribute, never as markup.
 function el(tag, attrs, ...kids) {
@@ -137,7 +174,7 @@ function el(tag, attrs, ...kids) {
   for (const k of kids.flat(Infinity)) if (k != null && k !== false && k !== '') n.append(k);
   return n;
 }
-const state = { view: 'workers', repo: 'All', win: 'session', group: 'Task' };
+const state = { view: 'workers', repo: 'All', win: 'session', group: 'Task', artifact: null, from: '', to: '', tags: {} };
 const inRepo = x => state.repo === 'All' || x.project === state.repo;
 
 const dur = s => s >= 86400 ? `${Math.floor(s/86400)}d ${Math.floor(s/3600)%24}h` : s >= 3600 ? `${Math.floor(s/3600)}h ${Math.floor(s/60)%60}m` : `${Math.max(0, Math.floor(s/60))}m`;
@@ -285,6 +322,109 @@ function usage() {
     unpriced.length && el('p', {class: 'meta'}, `No list price for ${unpriced.join(', ')}: cost uses the figure in the log where there is one.`)].filter(Boolean)];
 }
 
+// Markdown for the artifact viewer: headings, lists, tables, quotes, code and inline marks, built as nodes.
+const INLINE = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*|\[([^\]]+)\]\((https:\/\/[^)\s]+)\)/g;
+function inline(text) {
+  const out = [];
+  let last = 0, m;
+  INLINE.lastIndex = 0;
+  while ((m = INLINE.exec(text))) {
+    out.push(text.slice(last, m.index), m[1] != null ? el('code', null, m[1]) : m[2] != null ? el('strong', null, m[2]) : m[3] != null ? el('em', null, m[3])
+      : el('a', {href: m[5], target: '_blank', rel: 'noopener noreferrer'}, m[4]));
+    last = INLINE.lastIndex;
+  }
+  return [...out, text.slice(last)];
+}
+const LIST = /^(\s*)([-*]|\d+\.)\s+(.*)$/, RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const startsBlock = l => /^(#{1,6}\s|```|>|\s*\|)/.test(l) || LIST.test(l) || /^(-{3,}|\*{3,})\s*$/.test(l);
+// Items nest by indentation: a deeper run of items becomes a list inside the item above it.
+function list(items, at) {
+  const root = el(items[at].ordered ? 'ol' : 'ul'), depth = items[at].depth;
+  for (let li; at < items.length && items[at].depth >= depth;) {
+    if (items[at].depth === depth) { li = el('li', null, inline(items[at].text)); root.append(li); at++; }
+    else { const start = at; while (at < items.length && items[at].depth > depth) at++; li.append(list(items.slice(start, at), 0)); }
+  }
+  return root;
+}
+function markdown(src) {
+  const lines = src.replace(/\r/g, '').split('\n'), out = [];
+  const cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+  for (let i = 0, m; i < lines.length;) {
+    const l = lines[i];
+    if (!l.trim()) { i++; }
+    else if (/^```/.test(l)) {
+      const code = [];
+      for (i++; i < lines.length && !/^```/.test(lines[i]); i++) code.push(lines[i]);
+      i++;
+      out.push(el('pre', null, el('code', null, code.join('\n'))));
+    } else if ((m = /^(#{1,6})\s+(.*)$/.exec(l))) { out.push(el('h' + m[1].length, null, inline(m[2]))); i++; }
+    else if (/^(-{3,}|\*{3,})\s*$/.test(l)) { out.push(el('hr')); i++; }
+    else if (/^\s*\|/.test(l) && RULE.test(lines[i + 1] || '')) {
+      const rows = [];
+      for (i += 2; i < lines.length && /^\s*\|/.test(lines[i]); i++) rows.push(cells(lines[i]));
+      out.push(el('div', {class: 'tablewrap'}, el('table', null, el('thead', null, el('tr', null, cells(l).map(c => el('th', null, inline(c))))),
+        el('tbody', null, rows.map(r => el('tr', null, r.map(c => el('td', null, inline(c)))))))));
+    } else if (/^>/.test(l)) {
+      const quote = [];
+      for (; i < lines.length && /^>/.test(lines[i]); i++) quote.push(lines[i].replace(/^>\s?/, ''));
+      out.push(el('blockquote', null, inline(quote.join(' '))));
+    } else if (LIST.test(l)) {
+      const items = [];
+      for (; i < lines.length && (m = LIST.exec(lines[i])); i++) items.push({depth: m[1].length, ordered: /\d/.test(m[2]), text: m[3]});
+      items.forEach(x => x.depth = Math.max(x.depth, items[0].depth));  // nothing may dedent past the first item
+      out.push(list(items, 0));
+    } else {
+      const para = [];
+      for (; i < lines.length && lines[i].trim() && (!para.length || !startsBlock(lines[i])); i++) para.push(lines[i].trim());
+      out.push(el('p', null, inline(para.join(' '))));
+    }
+  }
+  return out;
+}
+
+// Artifacts: the list with project, date and tag filters (tags are include / exclude / ignore), and one opened artifact.
+const artifactUrl = (path, a) => `${path}?id=${encodeURIComponent(a.id)}`;
+function tagFilter(tag, count) {
+  const mode = state.tags[tag], flip = want => { state.tags[tag] = mode === want ? undefined : want; render(); };
+  const only = el('button', {type: 'button', 'aria-pressed': String(mode === '+'), 'data-k': 'only' + tag, title: `Only #${tag}`}, `#${tag} ${count}`);
+  const hide = el('button', {type: 'button', 'aria-pressed': String(mode === '-'), 'data-k': 'hide' + tag, title: `Hide #${tag}`}, 'hide');
+  only.onclick = () => flip('+');
+  hide.onclick = () => flip('-');
+  return el('span', {class: 'tagset' + (mode === '-' ? ' off' : '')}, only, hide);
+}
+function artifactRow(a) {
+  return el('a', {class: 'art', href: '#artifacts/' + encodeURIComponent(a.id), 'data-k': 'art' + a.id},
+    el('div', {class: 'title'}, a.title),
+    a.summary && el('div', {class: 'why mute'}, a.summary),
+    el('div', {class: 'tags'}, a.tags.map(t => el('span', {class: 'tag'}, '#' + t)), el('span', {class: 'meta'}, a.kind === 'html' ? 'HTML' : 'Markdown')),
+    el('div', {class: 'side-info'}, el('div', null, a.date), el('div', null, a.project)));
+}
+function artifacts() {
+  if (state.artifact) {
+    const back = el('a', {class: 'back', href: '#artifacts'}, '← All artifacts');
+    if (!B || B.id !== state.artifact || B.missing) return ['', [back, el('p', {class: 'mute'}, B && B.missing ? 'This artifact is not in the index.' : 'Opening…')]];
+    return [`${B.date} · ${B.project}`, [back, !/^\s*#\s/.test(B.body) && el('h2', null, B.title), el('p', {class: 'meta'}, B.tags.map(t => '#' + t).join(' ')),
+      B.kind === 'html' ? el('iframe', {class: 'frame', sandbox: 'allow-scripts', title: B.title, src: artifactUrl('artifact/raw', B)}) : el('div', {class: 'doc'}, markdown(B.body))]];
+  }
+  if (!A) return ['', [el('p', {class: 'mute'}, 'Reading artifacts…')]];
+  const counts = {};
+  A.filter(inRepo).forEach(a => a.tags.forEach(t => counts[t] = (counts[t] || 0) + 1));
+  const rows = A.filter(a => inRepo(a) && (!state.from || a.date >= state.from) && (!state.to || a.date <= state.to)
+    && a.tags.every(t => state.tags[t] !== '-') && Object.keys(state.tags).every(t => state.tags[t] !== '+' || a.tags.includes(t)));
+  const date = (key, text) => {
+    const input = el('input', {type: 'date', value: state[key], 'data-k': key, 'aria-label': text});
+    input.onchange = () => { state[key] = input.value; render(); };
+    return el('label', null, text, input);
+  };
+  const clear = el('button', {type: 'button', class: 'chip', 'data-k': 'clear'}, 'Clear filters');
+  clear.onclick = () => { state.from = state.to = ''; state.tags = {}; render(); };
+  const tags = [...new Set([...Object.keys(counts), ...Object.keys(state.tags)])].sort();
+  return [`${rows.length} of ${A.length}, newest first`, [
+    el('div', {class: 'filters', role: 'group', 'aria-label': 'Filter artifacts'}, tags.map(t => tagFilter(t, counts[t] || 0)), date('from', 'From'), date('to', 'To'),
+      (state.from || state.to || Object.values(state.tags).some(Boolean)) && clear),
+    ...(rows.length ? rows.map(artifactRow) : [el('p', {class: 'mute'}, A.length ? 'No artifact matches these filters.' : 'No artifacts yet.')])]];
+}
+
 // Machine health; strained when the server names a reason.
 const gb = b => (b / 2 ** 30).toFixed(1);
 function machine(m) {
@@ -300,32 +440,71 @@ function machine(m) {
     m.strained.length > 0 && el('div', {class: 'warn'}, `${m.strained.join(', ')}. Consider pausing workers or running fewer at once.`)].filter(Boolean);
 }
 
+// Schedules: read-only; changes are made by asking the first mate.
+const when = t => t == null ? '' : clock(t);
+const RAN = {run: 'ran', skip: 'skipped', error: 'failed'};
+function scheduleRow(r) {
+  const meta = el('div', {class: 'why meta'}, `${r.project} · ${r.cadence || 'no cadence'} · ${r.home} home`);
+  if (r.error) return el('article', {class: 'item bad'}, el('div', {class: 'title'}, el('strong', null, r.name)),
+    el('div', {class: 'why'}, `Cannot read this schedule: ${r.error}`), meta,
+    el('div', {class: 'side-info'}, el('span', {class: 'pill', style: '--tone:var(--bad)'}, 'Error')));
+  const l = r.last;
+  return el('article', {class: 'item' + (r.enabled ? ' on' : ' later')},
+    el('div', {class: 'title'}, el('strong', null, r.name)),
+    el('div', {class: 'why'}, r.summary || 'No summary'), meta,
+    el('div', {class: 'why meta'}, l ? `Last run ${when(l.at)} - ${RAN[l.decision] || l.decision}${l.reason ? ': ' + l.reason : ''}` : 'Never run'),
+    el('div', {class: 'side-info'},
+      el('div', null, el('span', {class: 'pill', style: `--tone:var(--${r.enabled ? 'ok' : 'dim'})`}, r.enabled ? 'On' : 'Off')),
+      r.enabled && el('div', null, r.due ? 'Due at the next tick' : `Next about ${when(r.next)}`)));
+}
+function schedules() {
+  if (!S) return ['', [el('p', {class: 'mute'}, 'Reading schedules…')]];
+  const rank = r => r.error ? 0 : r.enabled ? 1 : 2;  // a broken file first, switched-off jobs last
+  const rows = S.schedules.filter(inRepo).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)), wakes = S.wakes.filter(inRepo);
+  const down = S.timers.filter(t => t.status !== 'running' && t.status !== 'unsupported');
+  return [`${rows.length} scheduled`, [
+    down.length && el('div', {class: 'alert'}, `The shared timer is ${down.map(t => `${t.status} (${t.home} home)`).join(', ')}, so no scheduled job runs. Ask the first mate to install it.`),
+    el('p', {class: 'meta', style: 'margin:4px 0 12px'}, 'This page only shows scheduled work. To pause, enable, disable or change one, ask the first mate, for example "pause the retro".'),
+    rows.length ? rows.map(scheduleRow) : el('p', {class: 'mute'}, S.schedules.length ? 'No schedule for this scope.' : 'Nothing is scheduled. Ask the first mate to set up a schedule.'),
+    el('div', {class: 'group'}, 'Wakes later'),
+    wakes.length ? wakes.map(h => el('article', {class: 'item later'}, el('div', {class: 'title'}, el('strong', null, h.title)),
+      el('div', {class: 'why meta'}, `${h.id} · ${h.project} · ${h.home} home`),
+      el('div', {class: 'side-info'}, `wakes ${h.until}`))) : el('p', {class: 'mute'}, 'No captain decision is set to wake later.')].flat(2)];
+}
+
 function render() {
   document.querySelectorAll('.nav').forEach(b => b.dataset.view === state.view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   $('updated').textContent = D ? (lost ? 'Server not answering. ' : '') + `Data from ${clock(D.now)}` : lost ? 'Server not answering' : '';
   if (!D) return;
   $('machine').className = 'machine' + (D.machine && D.machine.strained.length ? ' strained' : '');
   $('machine').replaceChildren(...machine(D.machine));
+  const alerts = lost ? ['The dashboard server is not answering. Showing the last data received.'] : D.errors;
+  $('alerts').replaceChildren(...alerts.map(text => el('div', {class: 'alert'}, text)));
+  $('n-workers').textContent = D.workers.length;
+  $('n-waiting').textContent = D.unread_homes.length ? '' : D.holds.filter(needsNow).length;
+  $('n-artifacts').textContent = A ? A.length : '';
+  $('n-schedules').textContent = S ? S.schedules.length || '' : '';
+  $('n-usage').textContent = D.usage && D.usage.session.since != null ? usd(sum(D.usage.session.rows, 'usd')) : '';
   // Redraw only when something visible changed, so focus, hover and selection survive polling.
-  const next = JSON.stringify([state, lost, Math.floor(D.now / 60), {...D, now: 0, snapshot_at: !!D.snapshot_at}]);
+  // An open artifact depends on nothing the poll refreshes, so its iframe and scroll position are never rebuilt.
+  const open = state.view === 'artifacts' && state.artifact;
+  const next = JSON.stringify(open ? [state, B] : [state, lost, Math.floor(D.now / 60), {...D, now: 0, snapshot_at: !!D.snapshot_at}, state.view === 'artifacts' && A, state.view === 'schedules' && S]);
   if (next === drawn) return;
   drawn = next;
+  const wide = [...document.querySelectorAll('.tablewrap')].map(n => n.scrollLeft);
   const focused = document.activeElement && document.activeElement.dataset.k;
   const usageRows = D.usage ? D.usage[state.win].rows : [];
-  const projects = [...new Set([...D.workers, ...D.holds, ...usageRows].map(x => x.project).filter(Boolean).concat(state.repo === 'All' ? [] : [state.repo]))].sort();
+  const projects = [...new Set([...D.workers, ...D.holds, ...usageRows, ...(state.view === 'artifacts' && !state.artifact && A || []), ...(state.view === 'schedules' && S ? S.schedules : [])].map(x => x.project).filter(Boolean).concat(state.repo === 'All' ? [] : [state.repo]))].sort();
+  $('chips').hidden = state.view === 'artifacts' && !!state.artifact;
   $('chips').replaceChildren(...['All', ...projects].map(p => {
-    const b = el('button', {type: 'button', class: 'chip', 'aria-pressed': String(state.repo === p), 'data-k': 'repo' + p}, p === 'All' ? 'All repos' : p);
+    const b = el('button', {type: 'button', class: 'chip', 'aria-pressed': String(state.repo === p), 'data-k': 'repo' + p}, p === 'All' ? (state.view === 'schedules' ? 'All scopes' : 'All repos') : p);
     b.onclick = () => { state.repo = p; render(); };
     return b;
   }));
-  const alerts = lost ? ['The dashboard server is not answering. Showing the last data received.'] : D.errors;
-  $('alerts').replaceChildren(...alerts.map(text => el('div', {class: 'alert'}, text)));
-  const [sub, body] = {workers, waiting, usage}[state.view]();
-  $('head').replaceChildren(el('h2', null, {workers: 'Workers', waiting: 'Waiting on you', usage: 'Usage'}[state.view]), el('span', {class: 'mute'}, sub));
-  $('view').replaceChildren(...body);
-  $('n-workers').textContent = D.workers.length;
-  $('n-waiting').textContent = D.unread_homes.length ? '' : D.holds.filter(needsNow).length;
-  $('n-usage').textContent = D.usage && D.usage.session.since != null ? usd(sum(D.usage.session.rows, 'usd')) : '';
+  const [sub, body] = {workers, waiting, usage, artifacts, schedules}[state.view]();
+  $('head').replaceChildren(el('h2', null, {workers: 'Workers', waiting: 'Waiting on you', usage: 'Usage', artifacts: 'Artifacts', schedules: 'Schedules'}[state.view]), el('span', {class: 'mute'}, sub));
+  $('view').replaceChildren(...body.filter(Boolean));
+  document.querySelectorAll('.tablewrap').forEach((n, i) => { n.scrollLeft = wide[i] || 0; });
   if (focused) { const again = [...document.querySelectorAll('[data-k]')].find(n => n.dataset.k === focused); again && again.focus({preventScroll: true}); }
 }
 
@@ -338,6 +517,14 @@ async function poll() {
     const reply = await fetch('api/state', {signal: AbortSignal.timeout(20000)});
     if (!reply.ok) throw new Error(reply.status);
     D = await reply.json();
+    if (state.view === 'artifacts') {
+      const list = await fetch('api/artifacts', {signal: AbortSignal.timeout(20000)});
+      if (list.ok) A = await list.json();
+    }
+    if (state.view === 'schedules') {
+      const list = await fetch('api/schedules', {signal: AbortSignal.timeout(20000)});
+      if (list.ok) S = await list.json();
+    }
     lost = false;
   } catch (e) { lost = true; }
   busy = false;
@@ -345,10 +532,21 @@ async function poll() {
   timer = setTimeout(poll, D && (!D.usage || !D.snapshot_at) ? 1000 : 5000);
 }
 
-function fromHash() {
-  const view = location.hash.slice(1);
-  state.view = ['workers', 'waiting', 'usage'].includes(view) ? view : 'workers';
+async function openArtifact() {
+  if (!state.artifact || (B && B.id === state.artifact)) return;
+  try {
+    const reply = await fetch('api/artifact?id=' + encodeURIComponent(state.artifact), {signal: AbortSignal.timeout(20000)});
+    B = reply.ok ? await reply.json() : {id: state.artifact, missing: true};
+  } catch (e) { B = null; }
   render();
+}
+function fromHash() {
+  const [view, id] = location.hash.slice(1).split('/');
+  state.view = ['workers', 'waiting', 'usage', 'artifacts', 'schedules'].includes(view) ? view : 'workers';
+  state.artifact = state.view === 'artifacts' && id ? decodeURIComponent(id) : null;
+  render();
+  if (state.view === 'schedules') poll();
+  if (state.view === 'artifacts') { poll(); openArtifact(); }
 }
 document.querySelectorAll('.nav').forEach(b => b.onclick = () => { location.hash = b.dataset.view; });
 addEventListener('hashchange', fromHash);
