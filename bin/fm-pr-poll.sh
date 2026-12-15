@@ -568,6 +568,47 @@ case "$provider" in
         end' 2>/dev/null) || exit $unknown
     [ "$merged" = true ] && printf '%s\n' merged
     ;;
+  ado)
+    case "$host" in
+      dev.azure.com)
+        org=${path%%/*}
+        org_url="https://dev.azure.com/$org"
+        [ "$url" = "https://$host/$path/pullrequest/$number" ] || exit 0
+        ;;
+      *.visualstudio.com)
+        org_url="https://$host"
+        [ "$url" = "https://$host/$path/pullrequest/$number" ] || exit 0
+        ;;
+      *) exit 0 ;;
+    esac
+    command -v az >/dev/null 2>&1 || exit 0
+    command -v jq >/dev/null 2>&1 || exit 0
+    pr_json=$(az repos pr show --id "$number" --organization "$org_url" -o json 2>/dev/null) || exit $unknown
+    status=$(printf '%s' "$pr_json" | jq -r 'if type == "object" and (.status | type == "string") then .status else "" end' 2>/dev/null) || exit $unknown
+    [ -n "$status" ] || exit $unknown
+    if [ "$status" = completed ]; then
+      printf '%s\n' merged
+      exit 0
+    fi
+    if [ "$degraded_enabled" = 1 ] && [ "$status" = active ]; then
+      head=$(printf '%s' "$pr_json" | jq -r '.lastMergeSourceCommit.commitId // ""' 2>/dev/null || true)
+      case "$head" in
+        ''|*[!0-9a-f]*) exit 0 ;;
+      esac
+      [ "${#head}" -eq 40 ] || exit 0
+      policies=$(az repos pr policy list --id "$number" --organization "$org_url" -o json 2>/dev/null) || exit 0
+      # shellcheck disable=SC2016
+      deg=$(printf '%s' "$policies" | jq -r --arg h "$head" '
+        if type == "array" then
+          ([.[] | select((.status // "") == "rejected" or (.status // "") == "broken")]) as $f
+          | if ($f | length) > 0 then
+              "degraded head=" + $h + " jobs=" + ([$f[] | ((.configuration.type.displayName // "policy") | gsub("[\\n\\r\\t]"; " ")) + ":" + ((.status // "rejected") | gsub("[\\n\\r\\t]"; " "))] | join(",") | .[:300])
+            else "" end
+        else "" end
+      ' 2>/dev/null || true)
+      [ -z "$deg" ] || printf '%s\n' "$deg"
+    fi
+    ;;
   *) exit 0 ;;
 esac
 exit 0

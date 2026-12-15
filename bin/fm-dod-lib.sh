@@ -200,9 +200,9 @@ fm_mode_publishes() {  # <mode>
 fm_forge_valid_for_mode() {  # <forge> <mode> <caller>
   local forge=$1 mode=$2 caller=$3
   case "$forge" in
-    none|gerrit|forgejo|external) ;;
+    none|gerrit|forgejo|external|ado) ;;
     *)
-      echo "error: $caller: unknown forge '$forge' (expected none, gerrit, forgejo, or external)" >&2
+      echo "error: $caller: unknown forge '$forge' (expected none, gerrit, forgejo, external, or ado)" >&2
       return 1 ;;
   esac
   if [ "$forge" != none ] && [ "$mode" = local-only ]; then
@@ -211,6 +211,10 @@ fm_forge_valid_for_mode() {  # <forge> <mode> <caller>
   fi
   if [ "$forge" = external ] && [ "$mode" != direct-PR ]; then
     echo "error: $caller: forge=external ships direct-PR only for now; the pipeline's push, pr, and ci steps would push to the shared origin" >&2
+    return 1
+  fi
+  if [ "$forge" = ado ] && [ "$mode" != direct-PR ]; then
+    echo "error: $caller: forge=ado ships direct-PR only; Azure Pipelines and branch policies validate the PR on Azure DevOps" >&2
     return 1
   fi
   return 0
@@ -290,7 +294,11 @@ fm_base_branch_valid() {  # <base> <mode> <forge> <caller>
     echo "error: $caller: base branch '$base' is not a valid git branch name" >&2
     return 1
   fi
-  if [ "$forge" != none ]; then
+  if [ "$mode" = local-only ]; then
+    echo "error: $caller: a base branch cannot ship mode=local-only, whose landing fast-forwards local main; ship no-mistakes or direct-PR, which open a pull request against the base" >&2
+    return 1
+  fi
+  if [ "$forge" != none ] && [ "$forge" != ado ]; then
     echo "error: $caller: a base branch is not supported on forge=$forge" >&2
     return 1
   fi
@@ -623,6 +631,10 @@ fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<p
     contract_forge=' forge=forgejo'
     forge_cli=tea
     draft_check="(\`tea api --repo <owner>/<repo> /repos/{owner}/{repo}/pulls/<number>\` must show \`draft\` as false, where <owner>/<repo> and <number> come from your PR URL); Forgejo marks a draft by a work-in-progress title prefix such as \`WIP:\`, so if it is a draft, remove that prefix with \`tea pulls edit <number> --repo <owner>/<repo> --title '<title without the prefix>'\`."
+  elif [ "$forge" = ado ]; then
+    contract_forge=' forge=ado'
+    forge_cli='az repos pr'
+    draft_check="(\`az repos pr show --id <number> --query isDraft -o tsv\` must print \`false\`, where <number> is the PR ID from your PR URL); if it is a draft, mark it ready with \`az repos pr update --id <number> --draft false\`, and include \`--work-items <id>\` (or \`AB#<id>\` in the description) when this task implements an ADO work item."
   fi
   if [ -n "$base" ]; then
     printf -v base_q '%q' "$base"
@@ -807,7 +819,7 @@ fm_dod_note_reports_ci_ready() {  # <note>
 # not the bare letters PR inside words such as PROD or PROPERTIES.
 fm_dod_note_has_pr_reference() {  # <note>
   printf '%s' "$1" \
-    | grep -Eq '(^|[^[:alnum:]])PR[[:space:]]*#[0-9]+([^[:alnum:]]|$)|/pull/[0-9]+([^[:alnum:]]|$)|/pulls/[0-9]+([^[:alnum:]]|$)|/merge_requests/[0-9]+([^[:alnum:]]|$)'
+    | grep -Eq '(^|[^[:alnum:]])PR[[:space:]]*#[0-9]+([^[:alnum:]]|$)|/pull/[0-9]+([^[:alnum:]]|$)|/pulls/[0-9]+([^[:alnum:]]|$)|/pullrequest/[0-9]+([^[:alnum:]]|$)|/merge_requests/[0-9]+([^[:alnum:]]|$)'
 }
 
 # 0 when a done: note reports a change published to a Gerrit review server

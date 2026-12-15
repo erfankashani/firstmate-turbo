@@ -302,6 +302,23 @@ FM_WIN_HARNESS_PID_VARS=(CLAUDE_PID)
 # harness by the same rules every other platform uses. A value that is absent,
 # malformed, stale, or naming a non-harness process is discarded rather than
 # used, so a wrong or recycled pid fails closed instead of binding the lock.
+fm_win_agy_ls_pid() {
+  local addr=${ANTIGRAVITY_LS_ADDRESS:-} conv=${ANTIGRAVITY_CONVERSATION_ID:-} port winpid
+  [ -n "$addr" ] && [ -n "$conv" ] || return 1
+  case "$conv" in *$'\n'*|*$'\r'*) return 1 ;; esac
+  port=${addr##*:}
+  [ "$port" != "$addr" ] || return 1
+  case "$port" in ''|*[!0-9]*|0) return 1 ;; esac
+  winpid=$(netstat -ano 2>/dev/null | tr -d '\r' | awk -v p=":$port" '
+    $1 == "TCP" && $4 == "LISTENING" && substr($2, length($2) - length(p) + 1) == p {
+      h = substr($2, 1, length($2) - length(p))
+      if (h == "127.0.0.1" || h == "[::1]" || h == "0.0.0.0") { print $5; exit }
+    }
+  ')
+  case "$winpid" in ''|*[!0-9]*|0) return 1 ;; esac
+  printf '%s\n' "$winpid"
+}
+
 fm_win_harness_ancestry_pids() {
   local var winpid comm
   for var in "${FM_WIN_HARNESS_PID_VARS[@]}"; do
@@ -317,6 +334,12 @@ fm_win_harness_ancestry_pids() {
     printf '%s%s\n' "$FM_WIN_PID_PREFIX" "$winpid"
     return 0
   done
+  if winpid=$(fm_win_agy_ls_pid); then
+    if comm=$(fm_win_command "$winpid") && fm_harness_process_matches "$comm" "$comm"; then
+      printf '%s%s\n' "$FM_WIN_PID_PREFIX" "$winpid"
+      return 0
+    fi
+  fi
   return 1
 }
 

@@ -181,8 +181,19 @@ apply_session_host() {  # <artifact>
     !$@ or die "invalid Lavish session store\n";
     ref($state) eq "HASH" && ref($state->{sessions}) eq "HASH"
       or die "invalid Lavish session store\n";
+    sub norm {
+      my ($p) = @_;
+      return "" unless defined $p;
+      $p =~ s{\\}{/}g;
+      $p =~ s{\A/([a-zA-Z])/}{lc($1) . ":/"}e;
+      $p =~ s{\A([A-Z]):}{lc($1) . ":"}e;
+      return $p;
+    }
+    my $norm_real = norm($real);
     my @sessions = grep {
-      ref($_) eq "HASH" && defined($_->{file}) && $_->{file} eq $real
+      ref($_) eq "HASH" && defined($_->{file}) && (
+        $_->{file} eq $real || norm($_->{file}) eq $norm_real
+      )
     } values %{$state->{sessions}};
     @sessions == 1 or die "board must have one saved Lavish session\n";
     my $url = $sessions[0]->{url} // "";

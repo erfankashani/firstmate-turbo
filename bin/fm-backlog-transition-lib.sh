@@ -111,6 +111,20 @@ fm_backlog_control_bytes_valid() {  # <allow-newline: 0|1> <od-bytes>
   '
 }
 
+fm_backlog_string_control_bytes_valid() {  # <allow-newline: 0|1> <string>
+  local LC_ALL=C
+  if [ "$1" = 1 ]; then
+    case "$2" in
+      *[$'\001'-$'\011'$'\013'-$'\037'$'\177']*) return 1 ;;
+    esac
+  else
+    case "$2" in
+      *[$'\001'-$'\037'$'\177']*) return 1 ;;
+    esac
+  fi
+  return 0
+}
+
 fm_backlog_directory_present() {
   local path=$1 label=$2 check=$1
   while [ "$check" != / ] && [ "${check%/}" != "$check" ]; do
@@ -123,9 +137,8 @@ fm_backlog_directory_present() {
 }
 
 fm_backlog_data_absolute() {
-  local data=$1 raw_bytes check
-  raw_bytes=$(fm_backlog_bytes_of_string "$data") || return 1
-  if ! fm_backlog_control_bytes_valid 0 "$raw_bytes"; then
+  local data=$1 check
+  if ! fm_backlog_string_control_bytes_valid 0 "$data"; then
     printf 'error: data directory contains an invalid control byte\n' >&2
     return 2
   fi
@@ -652,11 +665,37 @@ fm_backlog_retain() {  # <data-dir> <id> [flag...]
 }
 
 fm_backlog_canonical_existing() {
+  local target=${1:-} dir base resolved
+  [ -n "$target" ] || return 1
+  if [ ! -L "$target" ]; then
+    if [ -d "$target" ]; then
+      resolved=$(CDPATH='' cd -P -- "$target" 2>/dev/null && pwd -P) || return 1
+      printf '%s' "$resolved"
+      return 0
+    elif [ -e "$target" ]; then
+      case "$target" in
+        */*)
+          dir=${target%/*}
+          [ -n "$dir" ] || dir=/
+          base=${target##*/}
+          ;;
+        *)
+          dir=.
+          base=$target
+          ;;
+      esac
+      resolved=$(CDPATH='' cd -P -- "$dir" 2>/dev/null && pwd -P) || return 1
+      printf '%s' "${resolved%/}/$base"
+      return 0
+    else
+      return 1
+    fi
+  fi
   LC_ALL=C perl -MCwd=realpath -e '
     my $resolved = realpath($ARGV[0]);
     exit 1 unless defined $resolved;
     print $resolved;
-  ' "$1" 2>/dev/null
+  ' "$target" 2>/dev/null
 }
 
 fm_backlog_record_parent_authorized() {  # <path> <label> <root> [parent-only]

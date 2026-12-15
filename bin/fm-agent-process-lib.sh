@@ -32,7 +32,11 @@ unset _FM_AGENT_PROCESS_LIB_DIR
 fm_agent_process_classify_name() {  # <path> [argv0] -> agent|shell|other
   local path=$1 argv0=${2:-} base
   base=${path##*/}
+  base=${base##*\\}
   base=${base#-}
+  case "$base" in
+    *.exe|*.EXE) base=${base%.[Ee][Xx][Ee]} ;;
+  esac
   case "$base" in
     # muse is anchored rather than globbed like its neighbours: its installed
     # binary is muse-bin-<version> (the launcher execs it, so the version is the
@@ -68,7 +72,7 @@ fm_agent_process_classify_name() {  # <path> [argv0] -> agent|shell|other
     # #{pane_current_command} both read kiro-cli), and a glob would claim
     # unrelated commands containing that fragment.
     kiro-cli) printf 'agent' ;;
-    zsh|bash|sh|dash|ash|ksh|mksh|tcsh|csh|fish) printf 'shell' ;;
+    zsh|bash|sh|dash|ash|ksh|mksh|tcsh|csh|fish|cmd|powershell|pwsh) printf 'shell' ;;
     *)
       if fm_harness_path_name "$path" >/dev/null || fm_harness_path_name "$argv0" >/dev/null; then
         printf 'agent'

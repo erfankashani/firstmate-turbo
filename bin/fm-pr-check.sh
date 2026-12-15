@@ -77,6 +77,8 @@
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-win-env.sh
+. "$SCRIPT_DIR/fm-win-env.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -324,12 +326,26 @@ if [ "$PROVIDER" = forgejo ]; then
   }
 fi
 
+if [ "$PROVIDER" = ado ]; then
+  if ! command -v az >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+    echo "error: watching an Azure DevOps pull request requires az and jq on PATH" >&2
+    exit 1
+  fi
+fi
+
 # The draft state is read before anything is recorded or armed. Only a positive
 # draft reading refuses, because an unreadable one must not block arming.
 if [ "$PROVIDER" = github ] && [ "${FM_PR_CHECK_MERGE:-}" != 1 ] && command -v gh >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   DRAFT_JSON=$(gh pr view "$URL" --json isDraft 2>/dev/null || true)
   if [ "$(fm_pr_json_draft_state "$DRAFT_JSON")" = true ]; then
     echo "error: $URL is a draft pull request; a draft cannot be merged, so merge monitoring would wait for an event that cannot occur - mark it ready for review and arm again, or declare a wait instead of done if the draft is deliberate" >&2
+    exit 1
+  fi
+elif [ "$PROVIDER" = ado ] && [ "${FM_PR_CHECK_MERGE:-}" != 1 ]; then
+  ADO_ORG_URL=$(fm_pr_ado_org_url "$HOST" "$PROJECT_PATH")
+  DRAFT_JSON=$(az repos pr show --id "$NUMBER" --organization "$ADO_ORG_URL" -o json 2>/dev/null || true)
+  if [ "$(fm_pr_json_draft_state "$DRAFT_JSON")" = true ]; then
+    echo "error: $URL is a draft pull request; mark it ready with 'az repos pr update --id $NUMBER --draft false' and arm again, or declare a wait instead of done" >&2
     exit 1
   fi
 fi

@@ -92,6 +92,8 @@
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-win-env.sh
+. "$SCRIPT_DIR/fm-win-env.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-$FM_ROOT}"
 
@@ -136,6 +138,32 @@ validate_payload() {  # <data.json>
       or (.[$name]
         | type == "string"
           and test("^https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?(?:[/?#][^[:space:]]*)?$"));
+    def optional_string_list($name):
+      (has($name) | not)
+      or (.[$name] | type == "array" and ([.[] | nonempty_string] | all));
+    def optional_deliverables:
+      (has("deliverables") | not)
+      or (.deliverables
+        | type == "array"
+          and ([.[]
+            | type == "object"
+              and (.label | nonempty_string)
+              and optional_https_url("url")
+              and optional_string("path")] | all));
+    def optional_decision_status:
+      (has("decision_status") | not)
+      or (.decision_status == null)
+      or (.decision_status
+        | type == "object"
+          and (.awaiting | type == "boolean")
+          and optional_string("summary")
+          and optional_string("call_key")
+          and optional_string("pull_up"));
+    def optional_collapsible_brief:
+      optional_string_list("about_bullets")
+      and optional_string_list("actions_done")
+      and optional_deliverables
+      and optional_decision_status;
     def version: type == "string" and test("^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$");
     def optional_subject:
       (has("subject") | not)
@@ -157,6 +185,7 @@ validate_payload() {  # <data.json>
           and (.value | slug(128))
           and (.label | nonempty_string)
           and optional_string("hint")] | all)
+      and (optional_string("origin"))
       and (optional_string("about"))
       and (optional_string("decide"))
       and (optional_string("detail"))
@@ -174,19 +203,22 @@ validate_payload() {  # <data.json>
       and (if .type == "merge" then (.risk | nonempty_string) else true end);
     def underway_item:
       type == "object" and repo_marker and name_marker and (.id | nonempty_string)
-      and (.state | nonempty_string) and (.doing | nonempty_string) and (.kind | nonempty_string);
+      and (.state | nonempty_string) and (.doing | nonempty_string) and (.kind | nonempty_string)
+      and optional_collapsible_brief;
     def landed_item:
       type == "object" and repo_marker and (.id | nonempty_string)
       and (.what | nonempty_string) and (.owner | nonempty_string)
       and optional_https_url("pr_url")
-      and optional_subject;
+      and optional_subject
+      and optional_collapsible_brief;
     def charted_item:
       type == "object" and repo_marker and (.id | slug(128))
       and (.title | nonempty_string) and (.reason | type == "string")
       and (.dispatchable | type == "boolean")
       and ((has("kind") | not) or (.kind == "queued" or .kind == "warning"))
       and optional_filed
-      and (if .kind == "warning" then .dispatchable == false else true end);
+      and (if .kind == "warning" then .dispatchable == false else true end)
+      and optional_collapsible_brief;
     type == "object"
     and (.schema == $schema)
     and (.home | nonempty_string)
@@ -229,9 +261,36 @@ lavish_session_listed_open() {  # <canonical-board-path>
   local listing
   listing=$(lavish-axi 2>/dev/null) || return 1
   printf '%s\n' "$listing" | awk -v path="$1" '
-    { line = $0; sub(/^[[:space:]]+/, "", line) }
-    index(line, path ",") == 1 {
-      rest = substr(line, length(path) + 2)
+    function norm(p,    d) {
+      gsub(/^"|"$|\r$/, "", p)
+      gsub(/\\+/, "/", p)
+      if (p ~ /^\/[A-Za-z]\//) {
+        d = tolower(substr(p, 2, 1))
+        p = d ":" substr(p, 3)
+      } else if (p ~ /^[A-Za-z]:\//) {
+        d = tolower(substr(p, 1, 1))
+        p = d substr(p, 2)
+      }
+      return p
+    }
+    BEGIN { npath = norm(path) }
+    {
+      line = $0; sub(/^[[:space:]]+/, "", line); sub(/\r$/, "", line)
+      if (line ~ /^"/) {
+        qend = index(substr(line, 2), "\",")
+        if (qend > 0) {
+          fcol = substr(line, 2, qend - 1)
+          rest = substr(line, qend + 3)
+          split(rest, field, ",")
+          if ((fcol == path || norm(fcol) == npath) && field[1] == "open") { found = 1 }
+          next
+        }
+      }
+      nline = norm(line)
+    }
+    index(line, path ",") == 1 || index(nline, npath ",") == 1 {
+      comma = index(line, ",")
+      rest = substr(line, comma + 1)
       split(rest, field, ",")
       if (field[1] == "open") { found = 1 }
     }
@@ -386,7 +445,7 @@ command_build() {
   board=$(board_path)
   (umask 077; mkdir -p "${board%/*}") || fail "cannot create ${board%/*}"
   tmp=$(umask 077; mktemp "${board%/*}/.board.XXXXXX") || fail "cannot stage the board"
-  if ! BOARD_JSON="$json" perl -pe "s/^\\Q$PLACEHOLDER\\E\$/\$ENV{BOARD_JSON}/" "$TEMPLATE" > "$tmp"; then
+  if ! BOARD_JSON="$json" perl -pe "s/^\\Q$PLACEHOLDER\\E(\\r?)\$/\$ENV{BOARD_JSON}\$1/" "$TEMPLATE" > "$tmp"; then
     rm -f -- "$tmp"
     fail "cannot inject the board data"
   fi

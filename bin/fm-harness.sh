@@ -161,6 +161,14 @@ harness_marker() {
   # identified, and any rule that must be RELIABLE under grok has to test the hook
   # markers too (see .claude/settings.json Stop entries, docs/turnend-guard.md).
   [ "${GROK_AGENT:-}" = "1" ] && { echo grok; return; }
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*)
+      if [ "${ANTIGRAVITY_AGENT:-}" = "1" ] && [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
+        echo agy
+        return
+      fi
+      ;;
+  esac
   # codex, opencode, kimi, muse, agy, devin, commandcode, polytoken, cortex, kiro, and abacusai publish no harness-identity marker at all, so
   # they are never named here and are identified by ancestry alone. That is the
   # whole reason a foreign marker must not outrank ancestry: with markers winning

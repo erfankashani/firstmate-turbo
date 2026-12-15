@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # fm-session-start.sh - one command for the whole session start.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-win-env.sh"
 #
 # Collapses AGENTS.md sections 3 (bootstrap) and 5 (recovery) into ONE script
 # producing ONE ordered digest, so a session starts in one or two turns
@@ -755,7 +756,14 @@ if [ "$READ_ONLY" -eq 0 ]; then
   # Publication is side-band and best-effort, so it can never change the
   # session-start result. A context re-emit is not another session start.
   if [ "$REEMIT" -eq 0 ]; then
-    "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+    case "${OSTYPE:-}" in
+      msys*|cygwin*|win32*|MINGW*|MSYS*|CYGWIN*)
+        "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort </dev/null >/dev/null 2>&1 &
+        ;;
+      *)
+        "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+        ;;
+    esac
   fi
   # Every network call and the potentially slow inactive-outcome startup scan
   # are launched HERE, detached and bounded, so they run concurrently with the
