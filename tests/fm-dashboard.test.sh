@@ -2,7 +2,7 @@
 # Behavior tests for the local web dashboard (bin/fm-dashboard.sh and .py):
 # launcher lifecycle, request guards, worker and captain-hold collection across
 # homes, usage attribution and pricing from fixture session logs, and the
-# machine readout.
+# machine readout, and the artifact index.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -288,6 +288,51 @@ PY
   pass "dashboard: the machine readout is sane here and names each strain"
 }
 
+test_artifacts() {
+  local json code raw
+  mkdir -p "$MAIN/data/artifacts/retro/daily" "$MAIN/data/old-scout" "$TURBO/data/artifacts"
+  printf -- '---\ntitle: Daily retro\ndate: 2026-02-03\nproject: general\ntags: [#Retro, daily]\nsummary: One line.\n---\n# Heading\n\nBody text.\n' \
+    > "$MAIN/data/artifacts/retro/daily/2026-02-03.md"
+  printf '<!-- artifact\ntitle: Board\ndate: not-a-date\ntags: design board\n-->\n<p>board</p>\n' > "$MAIN/data/artifacts/board.html"
+  printf '# Found it\n\nNo header here.\n' > "$MAIN/data/old-scout/report.md"
+  touch -t 202601021200 "$MAIN/data/old-scout/report.md"
+  printf '<title>Plain board</title>' > "$MAIN/data/old-scout/plain.html"
+  printf -- '- [x] old-scout - Old (repo: app) (kind: scout) (reported 2026-01-02)\n' > "$MAIN/data/done-archive.md"
+  printf 'no title\n' > "$TURBO/data/artifacts/note.md"
+  ln -s "$MAIN/state/ship-task.meta" "$MAIN/data/artifacts/leak.md"
+
+  json=$(curl -fsS --noproxy '*' "$URL/api/artifacts") || fail "no artifact list"
+  check "$json" 'map(select(.id == "main/artifacts/retro/daily/2026-02-03.md")) | .[0]
+    | .title == "Daily retro" and .date == "2026-02-03" and .project == "general" and .tags == ["retro","daily"]
+      and .summary == "One line." and .kind == "md" and (has("path") | not)' "a Markdown header sets the fields"
+  check "$json" 'map(select(.id == "main/artifacts/board.html")) | .[0]
+    | .title == "Board" and .tags == ["design","board"] and .kind == "html" and (.date | test("^\\d{4}-\\d{2}-\\d{2}$"))' \
+    "an HTML header sets the fields and a bad date falls back to the file time"
+  check "$json" 'map(select(.id == "main/old-scout/report.md")) | .[0]
+    | .title == "Found it" and .date == "2026-01-02" and .project == "app" and .tags == ["scout"]' \
+    "a headerless task report is inferred from its H1, mtime and backlog repo"
+  check "$json" 'map(select(.id == "main/old-scout/plain.html")) | .[0] | .title == "Plain board" and .tags == ["board"]' \
+    "a headerless task board takes its title from the page"
+  check "$json" 'map(select(.id == "turbo/artifacts/note.md")) | .[0] | .title == "note" and .project == "general" and .tags == []' \
+    "a headerless artifact in another home is general and takes its file name"
+  check "$json" 'map(.id) | index("main/artifacts/leak.md") == null' "a symlink out of data is not indexed"
+  check "$json" '[.[].date] == ([.[].date] | sort | reverse)' "newest first"
+
+  raw=$(curl -fsS --noproxy '*' "$URL/api/artifact?id=main/artifacts/retro/daily/2026-02-03.md" | jq -r .body)
+  assert_equals "$(printf '# Heading\n\nBody text.\n')" "$raw" "the opened body has no header block"
+  raw=$(curl -fsS --noproxy '*' -D - "$URL/artifact/raw?id=main/artifacts/board.html")
+  assert_contains "$raw" "<p>board</p>" "the HTML artifact is served without its header"
+  assert_contains "$raw" "sandbox allow-scripts" "the HTML artifact is sandboxed"
+  case "$raw" in *artifact*title*) fail "the header comment leaked into the page" ;; esac
+  for id in "main/artifacts/leak.md" "main/../state/ship-task.meta" "../state/ship-task.meta" "main/artifacts" "" "$MAIN/state/ship-task.meta"; do
+    for path in api/artifact artifact/raw; do
+      code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --get --data-urlencode "id=$id" "$URL/$path")
+      assert_equals 404 "$code" "$path refuses the id '$id'"
+    done
+  done
+  pass "dashboard: artifacts are indexed with headers or inferred, and only indexed files are served"
+}
+
 test_stop() {
   FM_HOME="$MAIN" "$DASH" stop >/dev/null || fail "stop failed"
   FM_HOME="$MAIN" "$DASH" status >/dev/null && fail "still running after stop"
@@ -301,4 +346,5 @@ test_usage
 test_projects_are_named_by_repo
 test_transient_unknown_keeps_last_state
 test_machine_readout
+test_artifacts
 test_stop

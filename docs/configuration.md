@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [lean Claude launches](#lean-claude-launches-configclaude-lean), [warm window](#warm-window-configwarm-window), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [short memory](#short-memory-configshort-memory), [compaction rules](#compaction-rules-configcompact-rules-configworker-compact-rules), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), [dashboard homes](#dashboard-homes-configdashboard-homes), and [scripted checks](#scripted-checks-configscripted-checks) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [short memory](#short-memory-configshort-memory), [compaction rules](#compaction-rules-configcompact-rules-configworker-compact-rules), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), [dashboard homes](#dashboard-homes-configdashboard-homes), [artifact header](#artifact-header-dataartifacts), and [scripted checks](#scripted-checks-configscripted-checks) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -169,6 +169,26 @@ The optional local, gitignored `config/dashboard-homes` file adds other firstmat
 A listed path that is not a firstmate home is reported on the page rather than skipped silently.
 The server listens on `127.0.0.1` port 8770 (`FM_DASHBOARD_PORT` overrides it) and only reads.
 The file is not inherited by secondmate homes.
+
+## Artifact header (data/artifacts)
+
+The dashboard's Artifacts tab lists every `.md` and `.html` file under a home's `data/artifacts/` (any depth), each task report `data/<id>/report.md`, and each task board `data/<id>/*.html`.
+Files that are symlinks out of `data/` are skipped, and the server returns only files in that list.
+A header block at the top of a file sets its metadata:
+
+- Markdown: a `---` front-matter block of `key: value` lines.
+- HTML: a first comment whose opening line is `<!-- artifact`, then `key: value` lines, then `-->`.
+
+Keys, all optional:
+
+- `title`: the list title.
+- `date`: `YYYY-MM-DD`.
+- `project`: a registered project name, or `general`.
+- `tags`: a list such as `[retro, daily]` or `retro, daily`, with or without `#`.
+- `summary`: one line.
+
+Missing keys are inferred: the title from the first Markdown H1 or the HTML `<title>` (else the file name), the date from the file's mtime, and the project from the backlog `repo` of the task whose directory holds the file (else `general`).
+Task reports get the tag `scout`, task boards the tag `board`, and other files no tag.
 
 ## Calm preference (config/calm)
 
