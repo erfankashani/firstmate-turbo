@@ -714,6 +714,10 @@
       "audience": "agent-runtime"
     },
     {
+      "path": ".agents/skills/retro/SKILL.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": ".agents/skills/ship-landing/SKILL.md",
       "audience": "agent-runtime"
     },
