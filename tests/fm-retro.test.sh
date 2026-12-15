@@ -258,7 +258,8 @@ test_tick_posts_once() {
 }
 
 test_digest_defers_unsettled() {
-  local out now=$(date +%s)
+  local out now
+  now=$(date +%s)
   printf 'working [at=%s]: busy\n' "$((now - 600))" > "$MAIN/state/wip.status"
   out=$(digest --since 1d)
   lacks "^wip " "$out" "a task still being worked on is left out of the window"
