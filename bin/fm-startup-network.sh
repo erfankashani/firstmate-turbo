@@ -222,9 +222,11 @@ worker_alive() {
 # The exact phase names the digest and the report use, so "what has not been
 # confirmed yet" is always answerable from the status record alone.
 phase_label() {  # <phases>
+  local auth_label='GitHub authentication'
+  [ -f "$FM_HOME/config/ado.json" ] && auth_label='Azure DevOps authentication'
   case "$1" in
-    probe) printf 'GitHub authentication' ;;
-    probe,sweeps) printf 'GitHub authentication, dead-secondmate relaunch, secondmate convergence, pending handoff delivery, project clone refresh with its drift reporting, and inactive terminal-outcome reconciliation' ;;
+    probe) printf '%s' "$auth_label" ;;
+    probe,sweeps) printf '%s, dead-secondmate relaunch, secondmate convergence, pending handoff delivery, project clone refresh with its drift reporting, and inactive terminal-outcome reconciliation' "$auth_label" ;;
     *) printf 'the deferred network checks' ;;
   esac
 }
@@ -502,9 +504,29 @@ cmd_run() {  # <locked> <lock-pid> <generation>
       run_cleanup "$out" "$timings"
       return 1
     fi
-    if [ "$(status_get generation)" = "$generation" ] && [ "$(status_get pid)" = "$$" ]; then
-      internal=1
-      started=$(status_get started)
+    if [ "$(status_get generation)" = "$generation" ]; then
+      if [ "$(status_get pid)" = "$$" ]; then
+        internal=1
+        started=$(status_get started)
+      else
+        case "$_FM_UNAME" in
+          MINGW*|MSYS*|CYGWIN*)
+            if [ "$(status_get state)" = running ]; then
+              internal=1
+              started=$(status_get started)
+              write_atomic "$STATUS_FILE" <<EOF || true
+state=running
+pid=$$
+started=$started
+locked=$(status_get locked)
+phases=$(status_get phases)
+generation=$generation
+lock_pid=$(status_get lock_pid)
+EOF
+            fi
+            ;;
+        esac
+      fi
     fi
     fm_lock_release "$PUBLISH_LOCK"
     [ "$internal" -eq 1 ] || { run_cleanup "$out" "$timings"; return 1; }

@@ -51,6 +51,8 @@
 # Grok consumes the stdout decision object.
 # OpenCode and Pi consume exit 2 plus stderr.
 set -u
+# shellcheck source=bin/fm-win-env.sh
+. "${BASH_SOURCE[0]%/*}/fm-win-env.sh" 2>/dev/null || true
 
 # Lowercase substrings that mark a tool name as delegation-shaped: it creates
 # work, an agent, a schedule, or an isolated workspace that firstmate would not

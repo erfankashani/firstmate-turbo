@@ -167,7 +167,19 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const [store, ...wanted] = process.argv.slice(2);
-const paths = [...new Set(wanted)];
+const expanded = [];
+for (const raw of wanted) {
+  expanded.push(raw);
+  if (process.platform === "win32") {
+    const m = /^\/([a-zA-Z])\/(.*)$/.exec(raw);
+    if (m) {
+      expanded.push(`${m[1].toUpperCase()}:\\${m[2].replace(/\//g, "\\")}`);
+    } else if (/^[a-zA-Z]:[\\/]/.test(raw)) {
+      expanded.push(raw.replace(/\//g, "\\"));
+    }
+  }
+}
+const paths = [...new Set(expanded)];
 const readStore = () => {
   try {
     return fs.readFileSync(store);

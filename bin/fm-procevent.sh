@@ -943,27 +943,36 @@ publish_pending() {  # [result-file-to-skip]
 # and a member of the runner's group would also make that group read as alive
 # after the runner itself is gone.
 isolate_process() {  # <wait|detach> <command> [argv...]
-  local mode=$1 program
+  local mode=$1 program perl_bin=perl
+  [ ! -x /usr/bin/perl ] || perl_bin=/usr/bin/perl
   shift
   # shellcheck disable=SC2016 # Perl owns every $ expression in this literal program.
   program='my $mode = shift @ARGV;
     defined(my $pid = fork) or exit 125;
     if ($pid == 0) {
-      setpgrp(0, 0) or exit 125;
+      eval { setpgrp(0, 0) };
+      if ($mode eq "detach") {
+        open(STDIN, "<", "/dev/null");
+        open(STDOUT, ">", "/dev/null");
+        open(STDERR, ">", "/dev/null");
+      }
       $ENV{FM_PROCEVENT_RUNNER_GROUP} = $$;
       exec @ARGV;
       exit 125;
     }
-    exit 0 if $mode eq "detach";
+    if ($mode eq "detach") {
+      select(undef, undef, undef, 0.35);
+      exit 0;
+    }
     waitpid($pid, 0) == $pid or exit 125;
     my $status = $?;
     exit(128 + ($status & 127)) if $status & 127;
     exit($status >> 8);'
   if [ "$mode" = wait ]; then
-    perl -e "$program" "$mode" "$@"
+    "$perl_bin" -e "$program" "$mode" "$@"
     return $?
   fi
-  perl -e "$program" "$mode" "$@" >/dev/null 2>&1 &
+  "$perl_bin" -e "$program" "$mode" "$@" >/dev/null 2>&1 &
 }
 
 # Git for Windows, MSYS2 and Cygwin share a ps that rejects -o and prints a fixed
@@ -993,11 +1002,26 @@ fm_procevent_process_group() {  # <pid>
 }
 
 isolate_runner() {  # <wait|detach> <source-id>
-  isolate_process "$1" "$SCRIPT_DIR/fm-procevent.sh" _start "$2"
+  local bash_bin=bash
+  [ ! -x /usr/bin/bash ] || bash_bin=/usr/bin/bash
+  isolate_process "$1" "$bash_bin" "$SCRIPT_DIR/fm-procevent.sh" _start "$2"
 }
 
 require_isolated_group() {  # <role>
   local role=$1 pgid
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*)
+      [ -n "${FM_PROCEVENT_RUNNER_GROUP:-}" ] \
+        || die "$role process group was not isolated"
+      pgid=$(fm_procevent_process_group "$$") \
+        || die "cannot inspect $role process group"
+      [ -n "$pgid" ] || die "cannot inspect $role process group"
+      [ "$pgid" = "$$" ] || [ "$pgid" = "${FM_PROCEVENT_RUNNER_GROUP:-}" ] \
+        || die "$role does not lead its process group"
+      unset FM_PROCEVENT_RUNNER_GROUP
+      return 0
+      ;;
+  esac
   [ "${FM_PROCEVENT_RUNNER_GROUP:-}" = "$$" ] \
     || die "$role process group was not isolated"
   pgid=$(fm_procevent_process_group "$$") \
@@ -1534,10 +1558,11 @@ retire_owned_terminal_source() {  # <source-id>
 # If signalling cannot be proved safe or does not finish, the guard remains
 # alive and retries on its normal check cadence rather than abandoning cleanup.
 start_owner_guard() {  # <source-id>
-  local identity ready value
+  local identity ready value bash_bin=bash
+  [ ! -x /usr/bin/bash ] || bash_bin=/usr/bin/bash
   identity=$(fm_pid_identity "$$" 2>/dev/null) || return 1
   ready=$(umask 077; mktemp "$REG/.owner-guard-ready.XXXXXX") || return 1
-  if ! isolate_process detach "$SCRIPT_DIR/fm-procevent.sh" _owner-watchdog \
+  if ! isolate_process detach "$bash_bin" "$SCRIPT_DIR/fm-procevent.sh" _owner-watchdog \
       "$1" "$$" "$identity" "$ready" "$CLAIM_STATE_DEVICE" "$CLAIM_STATE_INODE"; then
     rm -f -- "$ready"
     return 1

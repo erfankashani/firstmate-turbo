@@ -140,7 +140,37 @@ a { color: inherit; text-decoration: none; }
   padding: 26px 28px 72px; display: flex; flex-direction: column; gap: 22px;
 }
 
-/* stat strip */
+/* stat strip & project filter bar */
+.bb-filterbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  background: var(--surface-card-warm); border: 1.5px solid var(--border-default);
+  border-radius: var(--radius-md); padding: 10px 14px;
+}
+.bb-filterbar__left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.bb-filterbar__label {
+  font-family: var(--font-mono); font-size: var(--fs-2xs); font-weight: 800;
+  text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); margin-right: 4px;
+}
+.bb-filter-btn {
+  font-family: var(--font-sans); font-size: var(--fs-xs); font-weight: 800;
+  padding: 5px 11px; border-radius: var(--radius-pill);
+  border: 1.5px solid var(--border-default); background: var(--surface-card); color: var(--text-body);
+  cursor: pointer; transition: background 120ms, border-color 120ms, transform 100ms;
+}
+.bb-filter-btn:hover { background: var(--gold-100); border-color: var(--ink-900); }
+.bb-filter-btn.is-active {
+  background: var(--rust-500); color: var(--white); border-color: var(--ink-900);
+  box-shadow: 2px 2px 0 var(--ink-900);
+}
+.bb-expand-btn {
+  font-family: var(--font-mono); font-size: var(--fs-2xs); font-weight: 800;
+  text-transform: uppercase; letter-spacing: 0.06em;
+  padding: 5px 10px; border-radius: var(--radius-xs);
+  border: 1.5px solid var(--ink-900); background: var(--surface-card); color: var(--text-strong);
+  box-shadow: 2px 2px 0 var(--ink-900); cursor: pointer;
+}
+.bb-expand-btn:hover { background: var(--gold-100); }
+
 .bb-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .bb-stat {
   display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; min-width: 0;
@@ -233,16 +263,21 @@ a { color: inherit; text-decoration: none; }
   background: var(--surface-card); border: 1.5px solid var(--border-default); border-radius: var(--radius-sm); padding: 8px 11px; }
 .bb-freeform:focus { outline: none; border-color: var(--rust-400); box-shadow: var(--focus-ring); }
 
-/* ---- compact rows (Underway / Landed / Charted) ---- */
+/* ---- collapsible rows (Variation A 2x2 Accordion - default collapsed) ---- */
 .bb-rows { display: flex; flex-direction: column; }
 .bb-row {
   display: flex; align-items: center; gap: 12px; padding: 11px 18px;
   border-top: 1px solid var(--border-soft); min-width: 0;
 }
+.bb-row[hidden] { display: none; }
 .bb-row:first-child { border-top: none; }
-.bb-row__main { min-width: 0; flex: 1 1 auto; }
+.bb-acc { flex-wrap: wrap; cursor: pointer; transition: background 120ms; }
+.bb-acc:hover { background: var(--surface-card-warm); }
+.bb-acc.is-open { background: var(--surface-card-warm); }
+.bb-row__main { min-width: 0; flex: 1 1 220px; }
 .bb-row__title { font-size: var(--fs-sm); font-weight: 700; color: var(--text-strong); line-height: 1.3;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bb-acc.is-open .bb-row__title { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .bb-row__sub { font-size: var(--fs-xs); color: var(--text-muted); line-height: 1.3; margin-top: 1px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Charted Next rows show the whole title and reason: they wrap instead of
@@ -259,12 +294,64 @@ a { color: inherit; text-decoration: none; }
 .bb-row__check { width: 26px; height: 26px; border-radius: var(--radius-sm); display: grid; place-items: center; flex: none;
   background: var(--status-online-soft); color: var(--status-online); border: 1.5px solid var(--sea-200); }
 .bb-row__check svg { width: 15px; height: 15px; }
+.bb-call-pill {
+  font-family: var(--font-mono); font-size: var(--fs-2xs); font-weight: 800;
+  text-transform: uppercase; letter-spacing: 0.06em; padding: 4px 8px 3px;
+  border-radius: var(--radius-xs); background: var(--rust-050); color: var(--rust-600);
+  border: 1.5px solid var(--rust-500); white-space: nowrap; flex: none;
+}
+.bb-acc__toggle {
+  font-family: var(--font-mono); font-size: var(--fs-2xs); font-weight: 800;
+  color: var(--text-muted); background: var(--surface-card);
+  border: 1px solid var(--border-default); border-radius: var(--radius-xs);
+  padding: 4px 8px; cursor: pointer; flex: none; white-space: nowrap;
+}
+.bb-acc__toggle:hover { border-color: var(--ink-900); color: var(--text-strong); background: var(--gold-100); }
+.bb-acc__drawer {
+  display: none; flex: 0 0 100%; width: 100%; margin-top: 10px; padding-top: 12px;
+  border-top: 1px dashed var(--border-default);
+  grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; cursor: default;
+}
+.bb-acc.is-open > .bb-acc__drawer { display: grid; }
+@media (max-width: 720px) { .bb-acc__drawer { grid-template-columns: 1fr; } }
+.bb-acc__box {
+  background: var(--surface-card); border: 1.5px solid var(--border-default);
+  border-radius: var(--radius-sm); padding: 10px 12px; min-width: 0;
+}
+.bb-acc__box--call { background: var(--rust-050); border-color: var(--rust-500); }
+.bb-acc__box--clear { background: var(--sea-050); border-color: var(--sea-500); }
+.bb-acc__k {
+  display: block; font-family: var(--font-mono); font-size: var(--fs-2xs); font-weight: 800;
+  text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); margin-bottom: 5px;
+}
+.bb-acc__box--call .bb-acc__k { color: var(--rust-700); }
+.bb-acc__box--clear .bb-acc__k { color: var(--sea-700); }
+.bb-acc__list { margin: 0; padding-left: 16px; font-size: var(--fs-xs); color: var(--text-strong); line-height: 1.42; }
+.bb-acc__list li { margin-bottom: 3px; overflow-wrap: anywhere; }
+.bb-acc__chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.bb-acc__chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-family: var(--font-mono); font-size: var(--fs-2xs); font-weight: 700;
+  color: var(--ocean-600); background: var(--surface-card);
+  border: 1px solid var(--ocean-500); border-radius: var(--radius-xs);
+  padding: 4px 8px; cursor: pointer; text-decoration: none; max-width: 100%; overflow-wrap: anywhere;
+}
+.bb-acc__chip:hover { background: var(--ocean-050); text-decoration: underline; }
+.bb-acc__jump {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 7px;
+  font-family: var(--font-sans); font-size: var(--fs-xs); font-weight: 800;
+  color: var(--white); background: var(--rust-500); border: 1.5px solid var(--ink-900);
+  border-radius: var(--radius-xs); padding: 5px 10px; box-shadow: 2px 2px 0 var(--ink-900);
+  cursor: pointer;
+}
+.bb-acc__jump:hover { background: var(--rust-600); }
 .bb-morechip {
   display: inline-flex; align-items: center; gap: 6px; margin: 10px 18px 12px;
   font-size: var(--fs-xs); font-weight: 800; color: var(--text-muted);
   border: 1.5px dashed var(--ink-300); border-radius: var(--radius-pill); padding: 5px 12px; width: fit-content;
 }
 .bb-empty { padding: 18px; font-size: var(--fs-sm); color: var(--text-muted); }
+.bb-empty[hidden] { display: none; }
 
 /* ---- Charted Next dispatch picker ---- */
 /* margin:0 kills the UA default checkbox margin so picker rows and spacer rows
@@ -314,6 +401,11 @@ a { color: inherit; text-decoration: none; }
 </header>
 
 <main class="bb-main">
+
+  <div class="bb-filterbar" id="bb-filterbar" hidden>
+    <div class="bb-filterbar__left" id="bb-filter-pills"></div>
+    <button type="button" class="bb-expand-btn" id="bb-expand-all">Expand all details</button>
+  </div>
 
   <div class="bb-stats" id="bb-stats"></div>
 
@@ -487,9 +579,12 @@ __FM_BEARINGS_BOARD_DATA__
     { n: chartedQueued(data.charted).length + chartedMoreQueued, l: "charted next" }
   ];
   var strip = document.getElementById("bb-stats");
+  var statNums = [];
   stats.forEach(function (s) {
     var t = el("div", "bb-stat" + (s.call ? " bb-stat--call" : ""));
-    t.appendChild(el("span", "bb-stat__num", String(s.n)));
+    var numEl = el("span", "bb-stat__num", String(s.n));
+    statNums.push(numEl);
+    t.appendChild(numEl);
     t.appendChild(el("span", "bb-stat__label", s.l));
     strip.appendChild(t);
   });
@@ -507,6 +602,9 @@ __FM_BEARINGS_BOARD_DATA__
 
   data.captains_call.forEach(function (item) {
     var card = el("div", "fm-card fm-card--poster bb-decision");
+    card._bbRepo = item.repo || "";
+    card._bbKey = item.key;
+    card._bbOrigin = item.origin || "";
     var pad = el("div", "bb-decision__pad");
 
     var top = el("div", "bb-decision__top");
@@ -558,7 +656,7 @@ __FM_BEARINGS_BOARD_DATA__
     if (item.allow_freeform) {
       var ff = document.createElement("input");
       ff.type = "text"; ff.name = "note"; ff.className = "bb-freeform";
-      ff.placeholder = item.freeform_hint || "or answer in your own words…";
+      ff.placeholder = item.freeform_hint || "or answer in your own words...";
       form.appendChild(ff);
     }
 
@@ -605,7 +703,7 @@ __FM_BEARINGS_BOARD_DATA__
       }
       card.classList.add("is-queued");
       /* deal the next card once this one is answered */
-      setTimeout(function () { showCard(active < cards.length - 1 ? active + 1 : active); }, 450);
+      setTimeout(function () { showCard(active < visibleCards().length - 1 ? active + 1 : active); }, 450);
     });
 
     pad.appendChild(form);
@@ -615,36 +713,224 @@ __FM_BEARINGS_BOARD_DATA__
 
   /* stack navigation: one card at a time, dealt off the pile */
   var cards = Array.prototype.slice.call(deck.children);
+  var selectedRepo = "";
   var active = 0;
   var stackCount = document.getElementById("bb-stack-count");
   var stackPrev = document.getElementById("bb-stack-prev");
   var stackNext = document.getElementById("bb-stack-next");
   var stackNav = stackCount.parentNode;
+  var callFilterEmpty = el("div", "bb-empty", "Nothing needs your action right now.");
+  callFilterEmpty.hidden = true;
+
+  function visibleCards() {
+    if (!selectedRepo) return cards;
+    return cards.filter(function (c) { return c._bbRepo === selectedRepo; });
+  }
+
   function showCard(i) {
-    active = Math.max(0, Math.min(cards.length - 1, i));
-    cards.forEach(function (c, j) { c.hidden = j !== active; });
-    var answered = deck.querySelectorAll(".is-queued").length;
-    stackCount.textContent = "card " + (active + 1) + " of " + cards.length +
+    var vcards = visibleCards();
+    cards.forEach(function (c) { c.hidden = true; });
+    if (!vcards.length) {
+      deck.classList.toggle("bb-call--empty", true);
+      deck.classList.toggle("bb-call--penult", false);
+      deck.classList.toggle("bb-call--last", false);
+      callFilterEmpty.textContent = selectedRepo
+        ? "Nothing needs your action for " + selectedRepo + " right now."
+        : "Nothing needs your action right now.";
+      callFilterEmpty.hidden = false;
+      stackNav.hidden = true;
+      return;
+    }
+    callFilterEmpty.hidden = true;
+    deck.classList.toggle("bb-call--empty", false);
+    stackNav.hidden = false;
+    active = Math.max(0, Math.min(vcards.length - 1, i));
+    vcards.forEach(function (c, j) { c.hidden = j !== active; });
+    var answered = vcards.filter(function (c) { return c.classList.contains("is-queued"); }).length;
+    stackCount.textContent = "card " + (active + 1) + " of " + vcards.length +
       (answered ? " · " + answered + " answered" : "");
     stackPrev.disabled = active === 0;
-    stackNext.disabled = active === cards.length - 1;
+    stackNext.disabled = active === vcards.length - 1;
     /* the pile thins as the deal approaches the bottom */
-    deck.classList.toggle("bb-call--penult", active === cards.length - 2);
-    deck.classList.toggle("bb-call--last", active === cards.length - 1);
+    deck.classList.toggle("bb-call--penult", active === vcards.length - 2);
+    deck.classList.toggle("bb-call--last", active === vcards.length - 1);
   }
+  deck.appendChild(callFilterEmpty);
   if (cards.length) {
     stackPrev.addEventListener("click", function () { showCard(active - 1); });
     stackNext.addEventListener("click", function () { showCard(active + 1); });
     showCard(0);
   } else {
-    deck.classList.add("bb-call--empty");
-    deck.appendChild(el("div", "bb-empty", "Nothing needs your action right now."));
-    stackNav.hidden = true;
+    showCard(0);
+  }
+
+  function findCallForTask(t) {
+    var explicitKey = t.decision_status && t.decision_status.call_key ? t.decision_status.call_key : "";
+    for (var i = 0; i < data.captains_call.length; i++) {
+      var c = data.captains_call[i];
+      if (explicitKey && c.key === explicitKey) return c;
+      if (c.key === t.id || c.key === "merge." + t.id) return c;
+      if (c.origin && c.origin === t.id) return c;
+      if (t.id && c.key.indexOf(t.id + "-") === 0) return c;
+    }
+    return null;
+  }
+
+  function jumpToCallKey(callKey) {
+    var vcards = visibleCards();
+    var idx = -1;
+    for (var i = 0; i < vcards.length; i++) {
+      if (vcards[i]._bbKey === callKey) { idx = i; break; }
+    }
+    if (idx < 0 && selectedRepo) {
+      applyRepoFilter("");
+      vcards = visibleCards();
+      for (var j = 0; j < vcards.length; j++) {
+        if (vcards[j]._bbKey === callKey) { idx = j; break; }
+      }
+    }
+    if (idx >= 0) showCard(idx);
+    if (deck.scrollIntoView) deck.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  var allCollapsibleRows = [];
+
+  function attachCollapsible(row, t, fallbackAbout, fallbackDone) {
+    row.classList.add("bb-acc");
+    row._bbRepo = t.repo || "";
+    var matchedCall = findCallForTask(t);
+    var ds = t.decision_status || null;
+    var awaiting = ds ? !!ds.awaiting : !!matchedCall;
+
+    if (awaiting) {
+      row.appendChild(el("span", "bb-call-pill", "awaiting your call"));
+    }
+
+    var toggleBtn = el("button", "bb-acc__toggle", "Details +");
+    toggleBtn.type = "button";
+    toggleBtn.setAttribute("aria-expanded", "false");
+    row.appendChild(toggleBtn);
+
+    var drawer = el("div", "bb-acc__drawer");
+
+    /* 1. What It Is About */
+    var box1 = el("div", "bb-acc__box");
+    box1.appendChild(el("span", "bb-acc__k", "1. What It Is About"));
+    var ul1 = el("ul", "bb-acc__list");
+    var aboutItems = (Array.isArray(t.about_bullets) && t.about_bullets.length)
+      ? t.about_bullets
+      : [fallbackAbout || t.id];
+    aboutItems.forEach(function (b) { ul1.appendChild(el("li", "", b)); });
+    box1.appendChild(ul1);
+    drawer.appendChild(box1);
+
+    /* 2. Actions Done */
+    var box2 = el("div", "bb-acc__box");
+    box2.appendChild(el("span", "bb-acc__k", "2. Actions Done"));
+    var ul2 = el("ul", "bb-acc__list");
+    var doneItems = (Array.isArray(t.actions_done) && t.actions_done.length)
+      ? t.actions_done
+      : [fallbackDone || "Recorded in fleet snapshot."];
+    doneItems.forEach(function (b) { ul2.appendChild(el("li", "", b)); });
+    box2.appendChild(ul2);
+    drawer.appendChild(box2);
+
+    /* 3. Deliverables & Links */
+    var box3 = el("div", "bb-acc__box");
+    box3.appendChild(el("span", "bb-acc__k", "3. Deliverables & Links"));
+    var chips = el("div", "bb-acc__chips");
+    var delivs = Array.isArray(t.deliverables) ? t.deliverables.slice() : [];
+    if (t.pr_url && !delivs.some(function (d) { return d.url === t.pr_url; })) {
+      delivs.unshift({ label: "Pull Request #" + t.pr_url.split("/").pop(), url: t.pr_url });
+    }
+    if (!delivs.length) {
+      var m = (t.what || "").match(/(data\/[A-Za-z0-9._/-]+\.md)/);
+      if (m) delivs.push({ label: m[1], path: m[1] });
+    }
+    if (!delivs.length) {
+      chips.appendChild(el("span", "bb-row__sub", "No external deliverable file recorded yet."));
+    } else {
+      delivs.forEach(function (d) {
+        if (d.url) {
+          var link = el("a", "bb-acc__chip", d.label);
+          link.href = d.url; link.target = "_blank"; link.rel = "noopener";
+          link.title = d.url;
+          link.addEventListener("click", function (ev) { ev.stopPropagation(); });
+          chips.appendChild(link);
+        } else {
+          var copyPath = d.path || d.label;
+          var chip = el("button", "bb-acc__chip", d.label + " (copy path)");
+          chip.type = "button";
+          chip.title = copyPath;
+          chip.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(copyPath).then(function () {
+                chip.textContent = "Copied: " + d.label;
+                setTimeout(function () { chip.textContent = d.label + " (copy path)"; }, 1500);
+              });
+            }
+          });
+          chips.appendChild(chip);
+        }
+      });
+    }
+    box3.appendChild(chips);
+    drawer.appendChild(box3);
+
+    /* 4. Decision Status & Where to Pull It Up */
+    var box4 = el("div", "bb-acc__box " + (awaiting ? "bb-acc__box--call" : "bb-acc__box--clear"));
+    box4.appendChild(el("span", "bb-acc__k",
+      "4. Awaiting Your Decision? " + (awaiting ? "YES" : "NO")));
+    var dSummary = (ds && ds.summary)
+      ? ds.summary
+      : (matchedCall
+          ? (matchedCall.decide || matchedCall.title)
+          : "No decision pending from you.");
+    box4.appendChild(el("div", "bb-row__sub", dSummary));
+    if (ds && ds.pull_up && !matchedCall) {
+      box4.appendChild(el("div", "bb-row__sub", "Where to pull up: " + ds.pull_up));
+    }
+    if (matchedCall) {
+      var jumpBtn = el("button", "bb-acc__jump", "Pull up in Captain's Call card");
+      jumpBtn.type = "button";
+      jumpBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        jumpToCallKey(matchedCall.key);
+      });
+      box4.appendChild(jumpBtn);
+    }
+    drawer.appendChild(box4);
+
+    drawer.addEventListener("click", function (ev) { ev.stopPropagation(); });
+    row.appendChild(drawer);
+
+    function setOpen(open) {
+      row.classList.toggle("is-open", open);
+      toggleBtn.textContent = open ? "Collapse -" : "Details +";
+      toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    row._setOpen = setOpen;
+    toggleBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      setOpen(!row.classList.contains("is-open"));
+    });
+    row.addEventListener("click", function (ev) {
+      var target = ev.target;
+      if (target && target.tagName) {
+        var tag = target.tagName.toLowerCase();
+        if (tag === "input" || tag === "a" || tag === "button" || tag === "label") return;
+      }
+      setOpen(!row.classList.contains("is-open"));
+    });
+    allCollapsibleRows.push(row);
   }
 
   /* Underway */
   var uw = document.getElementById("bb-underway");
-  if (!data.underway.length) uw.appendChild(el("div", "bb-empty", "Nothing is underway."));
+  var uwEmpty = el("div", "bb-empty", "Nothing is underway.");
+  uwEmpty.hidden = data.underway.length > 0;
+  uw.appendChild(uwEmpty);
   data.underway.forEach(function (t) {
     var row = el("div", "bb-row");
     row.appendChild(badge(t.state === "working" ? "online" : "info", t.state));
@@ -657,12 +943,15 @@ __FM_BEARINGS_BOARD_DATA__
     main.appendChild(el("div", "bb-row__sub",
       t.doing + " · " + t.kind + " · " + (t.repo || t.id)));
     row.appendChild(main);
+    attachCollapsible(row, t, t.name, t.doing + " (" + t.kind + ")");
     uw.appendChild(row);
   });
 
   /* Landed */
   var ld = document.getElementById("bb-landed");
-  if (!data.landed.length) ld.appendChild(el("div", "bb-empty", "No recent completions are in the current baseline."));
+  var ldEmpty = el("div", "bb-empty", "No recent completions are in the current baseline.");
+  ldEmpty.hidden = data.landed.length > 0;
+  ld.appendChild(ldEmpty);
   data.landed.forEach(function (t) {
     var row = el("div", "bb-row");
     var chk = el("span", "bb-row__check");
@@ -675,8 +964,10 @@ __FM_BEARINGS_BOARD_DATA__
     if (t.pr_url) {
       var a = el("a", "bb-row__pr", "#" + t.pr_url.split("/").pop());
       a.href = t.pr_url; a.title = t.pr_url; a.target = "_blank"; a.rel = "noopener";
+      a.addEventListener("click", function (ev) { ev.stopPropagation(); });
       row.appendChild(a);
     }
+    attachCollapsible(row, t, t.what, "Completed by " + t.owner + " and recorded in Done.");
     ld.appendChild(row);
   });
 
@@ -696,8 +987,10 @@ __FM_BEARINGS_BOARD_DATA__
     barBtn.disabled = !n;
   }
 
+  var chEmpty = null;
   if (!chartedQueued(data.charted).length && !chartedMoreQueued) {
-    ch.appendChild(el("div", "bb-empty", "Nothing is queued."));
+    chEmpty = el("div", "bb-empty", "Nothing is queued.");
+    ch.appendChild(chEmpty);
   }
   chartedOrder(data.charted).forEach(function (t) {
     var row = el("div", "bb-row bb-row--full");
@@ -706,6 +999,7 @@ __FM_BEARINGS_BOARD_DATA__
       var pick = document.createElement("input");
       pick.type = "checkbox"; pick.className = "bb-pick"; pick.value = t.id;
       pick.setAttribute("aria-label", "Pick " + t.id + " for dispatch");
+      pick.addEventListener("click", function (ev) { ev.stopPropagation(); });
       pick.addEventListener("change", function () {
         if (pick.checked && utf8ByteLength(pickedIds().join(",")) > 512) {
           pick.checked = false;
@@ -726,6 +1020,7 @@ __FM_BEARINGS_BOARD_DATA__
     row.appendChild(main);
     if (isWarning(t)) row.appendChild(badge("danger", "needs repair"));
     else if (t.reason) row.appendChild(badge("warn", "waiting"));
+    attachCollapsible(row, t, t.title, t.reason || "Queued and ready for dispatch.");
     ch.appendChild(row);
   });
   var chartedShown = chartedQueued(data.charted).length;
@@ -737,6 +1032,111 @@ __FM_BEARINGS_BOARD_DATA__
   }
   if (chartedMoreWarnings) {
     ch.appendChild(el("span", "bb-morechip", "+" + chartedMoreWarnings + " more repair warning" + (chartedMoreWarnings === 1 ? "" : "s") + " - ask firstmate for the full chart"));
+  }
+
+  /* Per-project filter bar + Expand/Collapse all */
+  var filterBar = document.getElementById("bb-filterbar");
+  var filterPills = document.getElementById("bb-filter-pills");
+  var expandAllBtn = document.getElementById("bb-expand-all");
+  var repoNames = [];
+  function collectRepo(r) {
+    if (r && typeof r === "string" && repoNames.indexOf(r) === -1) repoNames.push(r);
+  }
+  data.captains_call.forEach(function (x) { collectRepo(x.repo); });
+  data.underway.forEach(function (x) { collectRepo(x.repo); });
+  data.landed.forEach(function (x) { collectRepo(x.repo); });
+  data.charted.forEach(function (x) { collectRepo(x.repo); });
+
+  var filterBtns = [];
+  function applyRepoFilter(repo) {
+    selectedRepo = repo || "";
+    filterBtns.forEach(function (b) {
+      b.classList.toggle("is-active", b._repoVal === selectedRepo);
+    });
+    showCard(0);
+    var uwVis = 0, ldVis = 0, chVisQueued = 0, chVisAny = 0;
+    uw.children.forEach(function (n) {
+      if (n.classList.contains("bb-row")) {
+        var vis = !selectedRepo || n._bbRepo === selectedRepo;
+        n.hidden = !vis;
+        if (vis) uwVis++;
+      }
+    });
+    uwEmpty.hidden = uwVis > 0;
+    uwEmpty.textContent = selectedRepo ? "Nothing is underway for " + selectedRepo + "." : "Nothing is underway.";
+
+    ld.children.forEach(function (n) {
+      if (n.classList.contains("bb-row")) {
+        var vis = !selectedRepo || n._bbRepo === selectedRepo;
+        n.hidden = !vis;
+        if (vis) ldVis++;
+      }
+    });
+    ldEmpty.hidden = ldVis > 0;
+    ldEmpty.textContent = selectedRepo
+      ? "No recent completions for " + selectedRepo + "."
+      : "No recent completions are in the current baseline.";
+
+    data.charted.forEach(function () {});
+    ch.children.forEach(function (n) {
+      if (n.classList.contains("bb-row")) {
+        var vis = !selectedRepo || n._bbRepo === selectedRepo;
+        n.hidden = !vis;
+        if (vis) {
+          chVisAny++;
+          var isWarnRow = n.children.some(function (c) { return c.textContent === "needs repair"; });
+          if (!isWarnRow) chVisQueued++;
+        }
+      }
+    });
+    if (selectedRepo) {
+      if (!chEmpty) {
+        chEmpty = el("div", "bb-empty", "");
+        ch.insertBefore ? ch.insertBefore(chEmpty, ch.children[0] || null) : ch.appendChild(chEmpty);
+      }
+      chEmpty.hidden = chVisAny > 0;
+      chEmpty.textContent = "Nothing is queued for " + selectedRepo + ".";
+    } else if (chEmpty) {
+      chEmpty.hidden = (chartedQueued(data.charted).length + chartedMoreQueued) > 0;
+      chEmpty.textContent = "Nothing is queued.";
+    }
+
+    var callVis = visibleCards().length;
+    statNums[0].textContent = String(callVis);
+    statNums[1].textContent = String(uwVis);
+    statNums[2].textContent = String(ldVis);
+    statNums[3].textContent = String(selectedRepo ? chVisQueued : (chartedQueued(data.charted).length + chartedMoreQueued));
+    document.getElementById("bb-call-sub").textContent =
+      callVis ? callVis + " item" + (callVis === 1 ? "" : "s") + " wait on you, captain" : "nothing needs you, captain";
+  }
+
+  if (repoNames.length > 0 || allCollapsibleRows.length > 0) {
+    filterBar.hidden = false;
+    filterPills.appendChild(el("span", "bb-filterbar__label", "Project:"));
+    var allBtn = el("button", "bb-filter-btn is-active", "All Projects");
+    allBtn.type = "button";
+    allBtn._repoVal = "";
+    allBtn.addEventListener("click", function () { applyRepoFilter(""); });
+    filterBtns.push(allBtn);
+    filterPills.appendChild(allBtn);
+
+    repoNames.forEach(function (r) {
+      var b = el("button", "bb-filter-btn", r);
+      b.type = "button";
+      b._repoVal = r;
+      b.addEventListener("click", function () { applyRepoFilter(r); });
+      filterBtns.push(b);
+      filterPills.appendChild(b);
+    });
+
+    var allExpanded = false;
+    expandAllBtn.addEventListener("click", function () {
+      allExpanded = !allExpanded;
+      allCollapsibleRows.forEach(function (r) {
+        if (!r.hidden && r._setOpen) r._setOpen(allExpanded);
+      });
+      expandAllBtn.textContent = allExpanded ? "Collapse all details" : "Expand all details";
+    });
   }
 
   if (anyPickable) {

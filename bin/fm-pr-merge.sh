@@ -243,6 +243,8 @@ case "${1:-}" in
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-win-env.sh
+. "$SCRIPT_DIR/fm-win-env.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -1946,6 +1948,72 @@ case "$PROVIDER" in
     fm_afk_contract_lock_release || true
     fm_lock_release "$MERGE_CONTROL_LOCK" || true
     MERGE_CONTROL_LOCK=
+    ;;
+  ado)
+    command -v az >/dev/null 2>&1 || { echo "error: merging an Azure DevOps PR requires az on PATH" >&2; exit 1; }
+    command -v jq >/dev/null 2>&1 || { echo "error: merging an Azure DevOps PR requires jq on PATH" >&2; exit 1; }
+    ADO_ORG_URL=$(fm_pr_ado_org_url "$PR_HOST" "$PR_PATH")
+    ADO_JSON=$(az repos pr show --id "$PR_NUMBER" --organization "$ADO_ORG_URL" -o json 2>/dev/null) || {
+      echo "error: could not read Azure DevOps PR $URL" >&2
+      exit 1
+    }
+    ADO_STATUS=$(printf '%s' "$ADO_JSON" | jq -r '.status // ""')
+    ADO_DRAFT=$(printf '%s' "$ADO_JSON" | jq -r '(.isDraft // false) | tostring')
+    ADO_MERGE_STATUS=$(printf '%s' "$ADO_JSON" | jq -r '.mergeStatus // ""')
+    FM_PR_MERGE_HEAD=$(printf '%s' "$ADO_JSON" | jq -r '.lastMergeSourceCommit.commitId // ""')
+    ado_refused=0
+    [ "$ADO_STATUS" = active ] || { echo "error: $URL status is '$ADO_STATUS' (expected active)" >&2; ado_refused=1; }
+    [ "$ADO_DRAFT" = false ] || { echo "error: $URL is a draft pull request" >&2; ado_refused=1; }
+    [ "$ADO_MERGE_STATUS" = succeeded ] || { echo "error: $URL mergeStatus is '$ADO_MERGE_STATUS' (expected succeeded)" >&2; ado_refused=1; }
+    fm_pr_head_valid "$FM_PR_MERGE_HEAD" || { echo "error: $URL source commit head could not be verified" >&2; ado_refused=1; }
+    if [ -n "$EXPECTED_HEAD" ] && [ "$FM_PR_MERGE_HEAD" != "$EXPECTED_HEAD" ]; then
+      echo "error: $URL live head $FM_PR_MERGE_HEAD does not match --expected-head $EXPECTED_HEAD" >&2
+      ado_refused=1
+    fi
+    ADO_POLICIES=$(az repos pr policy list --id "$PR_NUMBER" --organization "$ADO_ORG_URL" -o json 2>/dev/null) || {
+      echo "error: could not read branch policy / pipeline evaluations for $URL" >&2
+      exit 1
+    }
+    ADO_BAD_POLICIES=$(printf '%s' "$ADO_POLICIES" | jq -r '
+      [.[]? | select((.configuration.isBlocking // false) == true and (.configuration.isEnabled // false) == true and (.status // "") != "approved")]
+      | map("\(.configuration.type.displayName // "policy")=\(.status // "pending")") | join(", ")
+    ' 2>/dev/null || printf 'unreadable')
+    if [ -n "$ADO_BAD_POLICIES" ]; then
+      echo "error: $URL has unapproved blocking policies/pipelines: $ADO_BAD_POLICIES" >&2
+      ado_refused=1
+    fi
+    [ "$ado_refused" -eq 0 ] || exit 1
+    hold_away_record_for_merge || exit 1
+    away_status=0
+    require_current_away_authority || away_status=$?
+    [ "$away_status" -eq 0 ] || exit "$away_status"
+    ado_merge_args=()
+    case "$(caller_merge_method "$@")" in
+      squash) ado_merge_args+=(--squash true) ;;
+      merge) ado_merge_args+=(--squash false) ;;
+    esac
+    merge_status=0
+    merge_output=$(az repos pr update --id "$PR_NUMBER" --organization "$ADO_ORG_URL" \
+      --status completed "${ado_merge_args[@]+"${ado_merge_args[@]}"}" -o json 2>&1) || merge_status=$?
+    if [ "$merge_status" -ne 0 ]; then
+      fm_afk_contract_lock_release || true
+      fm_lock_release "$MERGE_CONTROL_LOCK" || true
+      MERGE_CONTROL_LOCK=
+      [ -z "$merge_output" ] || printf '%s\n' "$merge_output" >&2
+      exit "$merge_status"
+    fi
+    if ! fm_pr_ado_read_record "$PR_HOST" "$PR_PATH" "$PR_NUMBER" || [ "$FM_PR_RECORD_MERGED" != true ]; then
+      fm_afk_contract_lock_release || true
+      fm_lock_release "$MERGE_CONTROL_LOCK" || true
+      MERGE_CONTROL_LOCK=
+      echo "error: Azure DevOps did not confirm $URL as completed (status=${FM_PR_RECORD_STATE:-unknown})" >&2
+      exit 1
+    fi
+    persist_accepted_merge_authority || exit 1
+    fm_afk_contract_lock_release || true
+    fm_lock_release "$MERGE_CONTROL_LOCK" || true
+    MERGE_CONTROL_LOCK=
+    printf 'verified: %s is merged (status=completed)\n' "$URL"
     ;;
   *)
     echo "error: invalid PR merge request" >&2

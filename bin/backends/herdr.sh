@@ -825,7 +825,15 @@ fm_backend_herdr_presentation_lock_namespace_valid() {
   expected_uid=$(id -u 2>/dev/null) || return 1
   owner=$(fm_backend_herdr_presentation_lock_namespace_uid "$dir") || return 1
   mode=$(fm_backend_herdr_presentation_lock_namespace_mode "$dir") || return 1
-  [ "$owner" = "$expected_uid" ] && [ "$mode" = 700 ]
+  [ "$owner" = "$expected_uid" ] || return 1
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*)
+      [ "$mode" = 700 ] || [ "$mode" = 755 ]
+      ;;
+    *)
+      [ "$mode" = 700 ]
+      ;;
+  esac
 }
 
 # Resolve the one verified running named-session socket path as an absolute
@@ -897,7 +905,12 @@ fm_backend_herdr_presentation_session_lock_path() {  # <session>
   dir=$(fm_backend_herdr_presentation_lock_namespace) || return 1
   [ -n "$dir" ] || return 1
   if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
-    if ! mkdir -m 700 "$dir" 2>/dev/null; then
+    local mk_ok=0
+    case "$(uname -s 2>/dev/null || true)" in
+      MINGW*|MSYS*|CYGWIN*) mkdir "$dir" 2>/dev/null && mk_ok=1 ;;
+      *) mkdir -m 700 "$dir" 2>/dev/null && mk_ok=1 ;;
+    esac
+    if [ "$mk_ok" -ne 1 ]; then
       fm_backend_herdr_presentation_lock_namespace_valid "$dir" || return 1
     fi
   fi
@@ -2451,7 +2464,25 @@ fm_backend_herdr_pane_agent_state() {  # <session> <pane_id>
   out=$(fm_backend_herdr_cli "$session" agent get "$pane_id" 2>&1)
   code=$(printf '%s' "$out" | jq -r '.error.code // empty' 2>/dev/null)
   if [ -n "$code" ]; then
-    [ "$code" = "agent_not_found" ] && printf 'no-agent' || printf 'unknown'
+    if [ "$code" = "agent_not_found" ]; then
+      case "$(uname -s 2>/dev/null || true)" in
+        MINGW*|MSYS*|CYGWIN*)
+          if [ "$(fm_backend_herdr_pane_process_state "$session" "$pane_id")" = agent ]; then
+            printf 'live'
+            return 0
+          fi
+          local tail_txt
+          tail_txt=$(fm_backend_herdr_cli "$session" pane read "$pane_id" --source visible --lines 6 --format text 2>/dev/null || true)
+          if printf '%s' "$tail_txt" | grep -qE 'esc to cancel \||(\? for shortcuts)|\| ctx [0-9]+k/'; then
+            printf 'live'
+            return 0
+          fi
+          ;;
+      esac
+      printf 'no-agent'
+    else
+      printf 'unknown'
+    fi
     return 0
   fi
   status=$(printf '%s' "$out" | jq -r '.result.agent.agent_status // empty' 2>/dev/null)
@@ -3251,9 +3282,16 @@ fm_backend_herdr_target_ready() {  # <target>
 # process's cwd instead, which is what changes when `treehouse get` enters its
 # worktree subshell - confirmed live against a real treehouse acquisition.
 fm_backend_herdr_current_path() {  # <target>
+  local p
   fm_backend_herdr_target_ready "$1" || return 0
-  fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane get "$FM_BACKEND_HERDR_PANE" 2>/dev/null \
-    | jq -r '.result.pane.foreground_cwd // empty' 2>/dev/null
+  p=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane get "$FM_BACKEND_HERDR_PANE" 2>/dev/null \
+    | jq -r '.result.pane.foreground_cwd // .result.pane.cwd // empty' 2>/dev/null) || return 0
+  case "$p" in
+    [A-Za-z]:\\*|[A-Za-z]:/*)
+      command -v cygpath >/dev/null 2>&1 && p=$(cygpath -u "$p" 2>/dev/null || printf '%s' "$p")
+      ;;
+  esac
+  [ -z "$p" ] || printf '%s\n' "$p"
 }
 
 # fm_backend_herdr_send_text_line: send one line of TEXT then submit,

@@ -173,9 +173,36 @@ session_listed_open() {  # <canonical-path>
   local listing
   listing=$(lavish-axi 2>/dev/null) || return 1
   printf '%s\n' "$listing" | awk -v path="$1" '
-    { line = $0; sub(/^[[:space:]]+/, "", line) }
-    index(line, path ",") == 1 {
-      rest = substr(line, length(path) + 2)
+    function norm(p,    d) {
+      gsub(/^"|"$|\r$/, "", p)
+      gsub(/\\+/, "/", p)
+      if (p ~ /^\/[A-Za-z]\//) {
+        d = tolower(substr(p, 2, 1))
+        p = d ":" substr(p, 3)
+      } else if (p ~ /^[A-Za-z]:\//) {
+        d = tolower(substr(p, 1, 1))
+        p = d substr(p, 2)
+      }
+      return p
+    }
+    BEGIN { npath = norm(path) }
+    {
+      line = $0; sub(/^[[:space:]]+/, "", line); sub(/\r$/, "", line)
+      if (line ~ /^"/) {
+        qend = index(substr(line, 2), "\",")
+        if (qend > 0) {
+          fcol = substr(line, 2, qend - 1)
+          rest = substr(line, qend + 3)
+          split(rest, field, ",")
+          if ((fcol == path || norm(fcol) == npath) && field[1] == "open") { found = 1 }
+          next
+        }
+      }
+      nline = norm(line)
+    }
+    index(line, path ",") == 1 || index(nline, npath ",") == 1 {
+      comma = index(line, ",")
+      rest = substr(line, comma + 1)
       split(rest, field, ",")
       if (field[1] == "open") { found = 1 }
     }

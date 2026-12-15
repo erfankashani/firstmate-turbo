@@ -321,6 +321,27 @@ fm_pr_url_parse() {
     FM_PR_NUMBER=${BASH_REMATCH[3]}
     return 0
   fi
+  # Azure DevOps pull request URLs:
+  #   https://dev.azure.com/<org>/<project>/_git/<repo>/pullrequest/<number>
+  #   https://<org>.visualstudio.com/<project>/_git/<repo>/pullrequest/<number>
+  pattern='^https://(dev\.azure\.com)/([A-Za-z0-9._%-]+/[A-Za-z0-9._%-]+/_git/[A-Za-z0-9._%-]+)/pullrequest/([1-9][0-9]*)$'
+  if [[ "$raw" =~ $pattern ]]; then
+    FM_PR_PROVIDER=ado
+    FM_PR_URL=$raw
+    FM_PR_HOST=${BASH_REMATCH[1]}
+    FM_PR_PATH=${BASH_REMATCH[2]}
+    FM_PR_NUMBER=${BASH_REMATCH[3]}
+    return 0
+  fi
+  pattern='^https://([a-z0-9-]+\.visualstudio\.com)/([A-Za-z0-9._%-]+/_git/[A-Za-z0-9._%-]+)/pullrequest/([1-9][0-9]*)$'
+  if [[ "$raw" =~ $pattern ]]; then
+    FM_PR_PROVIDER=ado
+    FM_PR_URL=$raw
+    FM_PR_HOST=${BASH_REMATCH[1]}
+    FM_PR_PATH=${BASH_REMATCH[2]}
+    FM_PR_NUMBER=${BASH_REMATCH[3]}
+    return 0
+  fi
   # Forgejo/Gitea serve pulls at owner/repo/pulls/<n>: plural "pulls", no "/-/"
   # route separator and no "/+/" change separator, so this shape never collides
   # with the GitLab or Gerrit patterns above.
@@ -435,9 +456,15 @@ fm_pr_sha256() {
 # directory's own filesystem, such as one bind-mounted over the name, which is
 # also what keeps same-directory rename publication atomic.
 fm_pr_private_file_valid() {
-  local path=$1 mode=$2 device=$3
+  local path=$1 mode=$2 device=$3 actual_mode
   [ -f "$path" ] && [ ! -L "$path" ] || return 1
-  [ "$(fm_pr_file_mode "$path")" = "$mode" ] || return 1
+  actual_mode=$(fm_pr_file_mode "$path") || return 1
+  if [ "$actual_mode" != "$mode" ]; then
+    case "$(uname -s 2>/dev/null || true):$mode:$actual_mode" in
+      MINGW*:600:644|MSYS*:600:644|CYGWIN*:600:644) ;;
+      *) return 1 ;;
+    esac
+  fi
   [ "$(fm_pr_file_device "$path")" = "$device" ] || return 1
   [ "$(fm_pr_file_link_count "$path")" = 1 ]
 }
@@ -1471,6 +1498,64 @@ FIELDS
   # shellcheck disable=SC2034
   FM_PR_RECORD_MERGED=$merged
   # Consumed by bin/fm-teardown.sh pr_is_merged.
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_HEAD=$head
+}
+
+fm_pr_ado_org_url() {  # <host> <path>
+  local host=$1 path=$2 org
+  if [ "$host" = "dev.azure.com" ]; then
+    org=${path%%/*}
+    printf 'https://dev.azure.com/%s\n' "$org"
+  else
+    printf 'https://%s\n' "$host"
+  fi
+}
+
+fm_pr_ado_read_record() {  # <host> <path> <number>
+  local host=$1 path=$2 number=$3 org_url json fields line
+  local total=0 named=0 state='' merged='' head=''
+  FM_PR_RECORD_STATE=
+  FM_PR_RECORD_MERGED=
+  FM_PR_RECORD_HEAD=
+  command -v az >/dev/null 2>&1 || return 1
+  command -v jq >/dev/null 2>&1 || return 1
+  case "$number" in ''|*[!0-9]*) return 1 ;; esac
+  org_url=$(fm_pr_ado_org_url "$host" "$path")
+  if ! json=$(az repos pr show --id "$number" --organization "$org_url" -o json 2>/dev/null) \
+    || [ -z "$json" ]; then
+    return 1
+  fi
+  if ! fields=$(printf '%s' "$json" | jq -r '
+      if type == "object" and (.status | type == "string") and .status != "" then
+        "state=" + .status,
+        "merged=" + (if .status == "completed" then "true" else "false" end),
+        "head=" + (.lastMergeSourceCommit.commitId // "")
+      else
+        error("invalid ADO pull request record")
+      end' 2>/dev/null); then
+    return 1
+  fi
+  while IFS= read -r line; do
+    total=$((total + 1))
+    case "$line" in
+      state=*) state=${line#state=} ;;
+      merged=*) merged=${line#merged=} ;;
+      head=*) head=${line#head=} ;;
+      *) continue ;;
+    esac
+    named=$((named + 1))
+  done <<FIELDS
+$fields
+FIELDS
+  if [ "$named" -ne 3 ] || [ "$total" -ne 3 ] || [ -z "$state" ] \
+    || { [ "$merged" != true ] && [ "$merged" != false ]; }; then
+    return 1
+  fi
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_STATE=$state
+  # shellcheck disable=SC2034
+  FM_PR_RECORD_MERGED=$merged
   # shellcheck disable=SC2034
   FM_PR_RECORD_HEAD=$head
 }

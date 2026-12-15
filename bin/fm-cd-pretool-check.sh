@@ -41,6 +41,8 @@
 # Cursor consumes the stdout decision object.
 # Antigravity (agy) consumes the stdout decision object.
 set -u
+# shellcheck source=bin/fm-win-env.sh
+. "${BASH_SOURCE[0]%/*}/fm-win-env.sh" 2>/dev/null || true
 
 CMD=""
 CMD_SET=0

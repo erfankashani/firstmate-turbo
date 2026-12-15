@@ -172,11 +172,24 @@ def home_repo(home, name):
 
 # ---------------------------------------------------------------- fleet snapshot (slow)
 
+def find_bash():
+    if sys.platform == "win32":
+        candidates = [
+            os.path.join(USER_HOME, "AppData", "Local", "Programs", "Git", "bin", "bash.exe"),
+            r"C:\Program Files\Git\bin\bash.exe",
+            r"C:\Program Files (x86)\Git\bin\bash.exe",
+        ]
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                return candidate
+    return "bash"
+
+
 def run_snapshot(home):
     env = {k: v for k, v in os.environ.items() if not re.match(
         r"FM_(ROOT|STATE|DATA|CONFIG|PROJECTS)_OVERRIDE$", k)}
     env["FM_HOME"] = home
-    done = subprocess.run(["bash", os.path.join(BIN, "fm-fleet-snapshot.sh"), "--json"],
+    done = subprocess.run([find_bash(), os.path.join(BIN, "fm-fleet-snapshot.sh"), "--json"],
                           env=env, capture_output=True, timeout=150)
     if done.returncode != 0:
         lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
@@ -577,6 +590,20 @@ class Machine:
             last, self.last_cpu = self.last_cpu, now
             idle, total = (now[0] - last[0], now[1] - last[1]) if last and now[1] > last[1] else now
             return 100.0 * (total - idle) / total if total else 0.0
+        if sys.platform == "win32":
+            import ctypes
+            class FILETIME(ctypes.Structure):
+                _fields_ = [("dwLowDateTime", ctypes.c_uint32), ("dwHighDateTime", ctypes.c_uint32)]
+            idle_t, kern_t, user_t = FILETIME(), FILETIME(), FILETIME()
+            if ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle_t), ctypes.byref(kern_t), ctypes.byref(user_t)):
+                to_int = lambda ft: (ft.dwHighDateTime << 32) | ft.dwLowDateTime
+                idle_v = to_int(idle_t)
+                total_v = to_int(kern_t) + to_int(user_t)
+                now = (idle_v, total_v)
+                last, self.last_cpu = self.last_cpu, now
+                idle, total = (now[0] - last[0], now[1] - last[1]) if last and now[1] > last[1] else now
+                return max(0.0, min(100.0, 100.0 * (total - idle) / total)) if total else 0.0
+            return 0.0
         busy = sum(float(x) for x in command("ps", "-A", "-o", "%cpu=").split())
         return min(100.0, busy / (os.cpu_count() or 1))
 
@@ -585,6 +612,27 @@ class Machine:
         if os.path.exists(meminfo):
             m = {k: int(v.split()[0]) * 1024 for k, v in (line.split(":", 1) for line in read_text(meminfo).splitlines() if ":" in line)}
             return m["MemTotal"] - m["MemAvailable"], m["MemTotal"], m["SwapTotal"] - m["SwapFree"], m["SwapTotal"], False
+        if sys.platform == "win32":
+            import ctypes
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_uint32),
+                    ("dwMemoryLoad", ctypes.c_uint32),
+                    ("ullTotalPhys", ctypes.c_uint64),
+                    ("ullAvailPhys", ctypes.c_uint64),
+                    ("ullTotalPageFile", ctypes.c_uint64),
+                    ("ullAvailPageFile", ctypes.c_uint64),
+                    ("ullTotalVirtual", ctypes.c_uint64),
+                    ("ullAvailVirtual", ctypes.c_uint64),
+                    ("ullAvailExtendedVirtual", ctypes.c_uint64),
+                ]
+            ms = MEMORYSTATUSEX(dwLength=ctypes.sizeof(MEMORYSTATUSEX))
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                used = ms.ullTotalPhys - ms.ullAvailPhys
+                swap_total = max(0, ms.ullTotalPageFile - ms.ullTotalPhys)
+                swap_used = max(0, (ms.ullTotalPageFile - ms.ullAvailPageFile) - used)
+                return used, ms.ullTotalPhys, swap_used, swap_total, False
+            return 0, 1, 0, 0, False
         vm = command("vm_stat")
         page = int(re.search(r"page size of (\d+)", vm).group(1))
         n = {k: int(v) for k, v in re.findall(r"^\"?([^:\n\"]+)\"?:\s+(\d+)\.$", vm, re.M)}
@@ -598,7 +646,12 @@ class Machine:
         cpu, cores = self.cpu(), os.cpu_count() or 1
         used, total, swap, swap_total, pressure = self.memory()
         loadavg = os.path.join(PROC, "loadavg")
-        load = [float(x) for x in read_text(loadavg).split()[:3]] if os.path.exists(loadavg) else list(os.getloadavg())
+        if os.path.exists(loadavg):
+            load = [float(x) for x in read_text(loadavg).split()[:3]]
+        elif hasattr(os, "getloadavg"):
+            load = list(os.getloadavg())
+        else:
+            load = [0.0, 0.0, 0.0]
         strained = [why for hit, why in (
             (cpu >= CPU_STRAINED, "CPU %d%% busy" % cpu),
             (load[0] > cores, "load %.1f on %d cores" % (load[0], cores)),
@@ -790,7 +843,7 @@ def main():
     parser.add_argument("--port", type=int, default=8770)
     parser.add_argument("--detach", action="store_true", help="leave the caller's process group")
     args = parser.parse_args()
-    if args.detach:
+    if args.detach and hasattr(os, "setsid"):
         try:
             os.setsid()
         except OSError:

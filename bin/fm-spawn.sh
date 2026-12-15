@@ -806,6 +806,8 @@ set -eu
 shopt -u patsub_replacement 2>/dev/null || true
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-win-env.sh
+. "$SCRIPT_DIR/fm-win-env.sh"
 
 usage() {
   # The whole leading comment block, ending at the first line that is not a
@@ -909,6 +911,33 @@ case "$CLAUDE_PERMISSION_MODE" in
 auto) CLAUDE_PERM_FLAG='--permission-mode auto' ;;
 *) CLAUDE_PERM_FLAG='--dangerously-skip-permissions' ;;
 esac
+if ! AGY_PERM_PRESENT=$(fm_config_source_present "$CONFIG/agy-permission-mode"); then
+  exit 1
+fi
+AGY_PERMISSION_MODE=bypass
+if [ "$AGY_PERM_PRESENT" = 1 ]; then
+  if [ ! -f "$CONFIG/agy-permission-mode" ] || [ ! -r "$CONFIG/agy-permission-mode" ]; then
+    echo "error: config/agy-permission-mode must be a readable regular file holding one of: bypass, auto, accept-edits, plan" >&2
+    exit 1
+  fi
+  AGY_PERMISSION_MODE=$(tr -d '[:space:]' <"$CONFIG/agy-permission-mode" || true)
+  case "$AGY_PERMISSION_MODE" in
+  bypass | auto | accept-edits | plan) ;;
+  *)
+    echo "error: config/agy-permission-mode holds '$AGY_PERMISSION_MODE'; accepted values are: bypass (--dangerously-skip-permissions, default), auto (--mode auto), accept-edits (--mode accept-edits), plan (--mode plan)" >&2
+    exit 1
+    ;;
+  esac
+fi
+case "$AGY_PERMISSION_MODE" in
+auto) AGY_PERM_FLAG='--mode auto' ;;
+accept-edits) AGY_PERM_FLAG='--mode accept-edits' ;;
+plan) AGY_PERM_FLAG='--mode plan' ;;
+*) AGY_PERM_FLAG='--dangerously-skip-permissions' ;;
+esac
+if ! AGY_LEAN=$(fm_config_source_present "$CONFIG/agy-lean"); then
+  exit 1
+fi
 if ! CODEX_APPROVAL_PRESENT=$(fm_config_source_present "$CONFIG/codex-approval-mode"); then
   exit 1
 fi
@@ -2400,7 +2429,11 @@ spawn_require_relocated_queued_work() {
 if [ "$RELAUNCH" -eq 1 ]; then
   SPAWN_CONTROL_LOCK="$STATE/.control-$ID.lock"
   control_owner=$(cat "$SPAWN_CONTROL_LOCK/pid" 2>/dev/null || true)
-  if [ "$control_owner" = "$PPID" ] && fm_pid_alive "$control_owner"; then
+  if { [ "$control_owner" = "$PPID" ] \
+       || { [ -n "${FM_CONTROL_RELAUNCH_TX:-}" ] \
+            && [ -n "${FM_CONTROL_LOCK_OWNER_PID:-}" ] \
+            && [ "$control_owner" = "$FM_CONTROL_LOCK_OWNER_PID" ]; }; } \
+     && fm_pid_alive "$control_owner"; then
     SPAWN_CONTROL_PARENT=1
   elif [ "$(fm_lease_actor)" = branch ]; then
     # Role partition refinement: branch recovery relaunches only through the
@@ -3124,7 +3157,7 @@ launch_template() {
   # TUI), so bin/fm-harness.sh must not read an agy worker as its launcher.
   # agy exposes no hook surface, so busy state is a rendered-tail fallback
   # (bin/fm-busy-lib.sh) and nothing is armed below.
-  agy) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS __AGYBIN__ --prompt-interactive "$(__OPINPUT__ encode launch-brief < __BRIEF__)" __MODELFLAG____EFFORTFLAG__--dangerously-skip-permissions' ;;
+  agy) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS __AGYBIN__ --prompt-interactive "$(__OPINPUT__ encode launch-brief < __BRIEF__)" __MODELFLAG____EFFORTFLAG____AGYPERMFLAG__' ;;
   # kiro (Kiro CLI, V2 engine): a positional prompt starts the supervised
   # interactive session and auto-submits the brief (verified: a positional
   # brief submitted itself with no extra Enter, kiro-cli 2.21.4). --agent-engine
@@ -4913,7 +4946,9 @@ spawn_endpoint_closes_on_abort() {
 }
 
 spawn_endpoint_hint() {
-  if spawn_endpoint_closes_on_abort; then
+  if [ -z "${T:-}" ]; then
+    printf 'before opening a backend window'
+  elif spawn_endpoint_closes_on_abort; then
     printf 'window %s is closed on exit, returning any pool slot it held' "$T"
   else
     printf 'inspect window %s' "$T"
@@ -5213,6 +5248,25 @@ spawn_lease_task_slot() {
   [ -n "$WT" ] || { echo "error: treehouse get --lease did not report a worktree for $ID" >&2; exit 1; }
 }
 
+spawn_lease_herdr_slot() {
+  spawn_lease_task_slot
+  HERDR_LEASED=1
+  validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
+}
+
+spawn_herdr_enter_git_bash_if_windows() { # <target>
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*)
+      local win_bash
+      win_bash=$(cygpath -m "$(command -v bash)" 2>/dev/null || true)
+      if [ -n "$win_bash" ]; then
+        fm_backend_herdr_send_text_line "$1" "& \"$win_bash\"" || true
+        sleep 1
+      fi
+      ;;
+  esac
+}
+
 W="fm-$ID"
 if [ "$RELAUNCH" -eq 1 ]; then
   # A secondmate's home already resolved WT above through the same validation a
@@ -5341,6 +5395,7 @@ EOF
     T="$HERDR_SES:$HERDR_PANE_ID"
     SES=$HERDR_SES
     WT_TARGET=$T
+    spawn_herdr_enter_git_bash_if_windows "$T"
   fi
 else
   case "$BACKEND" in
@@ -5377,9 +5432,13 @@ else
     # the per-home container instead of inheriting this launcher's.
     HERDR_LABEL_HOME=$FM_HOME
     HERDR_LAUNCHER_RELATIONSHIP=launcher-home
+    HERDR_INIT_CWD=$PROJ_ABS
     if [ "$KIND" = secondmate ]; then
       HERDR_LABEL_HOME=$PROJ_ABS
       HERDR_LAUNCHER_RELATIONSHIP=other-home
+    else
+      spawn_lease_herdr_slot
+      HERDR_INIT_CWD=$WT
     fi
     HERDR_PRESENTATION_JOURNAL=$(fm_backend_herdr_projection_journal_path "$STATE" "$ID")
     HERDR_PROJECTED=0
@@ -5414,7 +5473,7 @@ else
           FM_HOME="$HERDR_LABEL_HOME" fm_backend_herdr_projection_reclaim_task \
             "$HERDR_SES" "$HERDR_PRESENTATION_JOURNAL" "$ID" "$HERDR_LABEL_HOME" \
             "$HERDR_RECOVERY_WORKSPACE_ID" "$HERDR_RECOVERY_TAB_ID" "$HERDR_RECOVERY_PANE_ID" \
-            "$HERDR_PARENT_LABEL" "$W" "$PROJ_ABS"
+            "$HERDR_PARENT_LABEL" "$W" "$HERDR_INIT_CWD"
           HERDR_RECLAIM_STATUS=$?
           set -e
           case "$HERDR_RECLAIM_STATUS" in
@@ -5471,7 +5530,7 @@ else
             HERDR_PROJECTION_ID=$(fm_backend_herdr_projection_journal_create "$STATE" "$ID") || exit 1
             HERDR_PROJECTION_LABEL=$(fm_backend_herdr_projection_workspace_label "$ID" "$HERDR_PROJECTION_ID")
             if ! FM_HOME="$HERDR_LABEL_HOME" fm_backend_herdr_projection_create_task \
-              "$PROJ_ABS" "$HERDR_PROJECTION_LABEL" "$W"; then
+              "$HERDR_INIT_CWD" "$HERDR_PROJECTION_LABEL" "$W"; then
               if [ "${FM_BACKEND_HERDR_PROJECTION_CLEANUP_SAFE:-0}" = 1 ]; then
                 HERDR_PROJECTION_ABORT_CLEANUP=1
                 HERDR_PROJECTION_ABORT_SESSION=$FM_BACKEND_HERDR_PROJECTION_SESSION
@@ -5521,7 +5580,7 @@ else
       spawn_herdr_presentation_order_lock_release
     fi
     if [ "$HERDR_PROJECTED" -ne 1 ]; then
-      HERDR_CONTAINER_RAW=$(FM_HOME="$HERDR_LABEL_HOME" fm_backend_herdr_container_ensure "$PROJ_ABS" "$HERDR_LAUNCHER_RELATIONSHIP") || exit 1
+      HERDR_CONTAINER_RAW=$(FM_HOME="$HERDR_LABEL_HOME" fm_backend_herdr_container_ensure "$HERDR_INIT_CWD" "$HERDR_LAUNCHER_RELATIONSHIP") || exit 1
       # fm_backend_herdr_container_ensure echoes "<session>:<workspace_id>\t<seeded_default_tab_id>"
       # (the second field empty when this call ADOPTED a pre-existing workspace
       # rather than creating a fresh one). Split on the guaranteed single tab
@@ -5532,7 +5591,7 @@ else
       HERDR_SEEDED_DEFAULT_TAB_ID=${HERDR_CONTAINER_RAW#*$'\t'}
       HERDR_SES=${CONTAINER%%:*}
       HERDR_WORKSPACE_ID=${CONTAINER#*:}
-      HERDR_TASK_IDS=$(FM_HOME="$HERDR_LABEL_HOME" fm_backend_herdr_create_task "$CONTAINER" "$W" "$PROJ_ABS" "$HERDR_SEEDED_DEFAULT_TAB_ID") || exit 1
+      HERDR_TASK_IDS=$(FM_HOME="$HERDR_LABEL_HOME" fm_backend_herdr_create_task "$CONTAINER" "$W" "$HERDR_INIT_CWD" "$HERDR_SEEDED_DEFAULT_TAB_ID") || exit 1
       read -r HERDR_TAB_ID HERDR_PANE_ID <<EOF
 $HERDR_TASK_IDS
 EOF
@@ -5542,6 +5601,7 @@ EOF
       exit 1
     fi
     T="$HERDR_SES:$HERDR_PANE_ID"
+    spawn_herdr_enter_git_bash_if_windows "$T"
     ;;
   zellij)
     ZELLIJ_SES=$(fm_backend_zellij_container_ensure) || exit 1
@@ -6424,9 +6484,7 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
   if [ "$BACKEND" = t3code ]; then
     :
   elif [ "$BACKEND" = herdr ]; then
-    spawn_lease_task_slot
-    HERDR_LEASED=1
-    validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID; once inspected, release it with 'treehouse return --force $WT' from $PROJ_ABS)"
+    [ -n "${WT:-}" ] || spawn_lease_herdr_slot
   elif [ "$HC_KEEP_LEASED" = 0 ]; then
     if [ -n "$SPAWN_TREEHOUSE_ROOT" ]; then
       spawn_send_text_line "$WT_TARGET" "treehouse --root $(shell_quote "$SPAWN_TREEHOUSE_ROOT") get"
@@ -8000,7 +8058,10 @@ abacusai)
   LAUNCH=${LAUNCH//__ABACUSBIN__/"$(shell_quote "$ABACUSAI_BIN")"}
   LAUNCH=${LAUNCH//__ABACUSSETTINGS__/"$(shell_quote "$(fm_abacusai_settings_path "$STATE_REAL" "$ID")")"}
   ;;
-agy) LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"} ;;
+agy)
+  LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"}
+  LAUNCH=${LAUNCH//__AGYPERMFLAG__/"$AGY_PERM_FLAG"}
+  ;;
 opencode)
   # The resolved absolute path probed for the version gate above, so the pane
   # runs exactly the binary whose major was recorded. An unresolved executable

@@ -356,6 +356,8 @@ if [ "$KIND" = ship ]; then
   # forge CLI at all; every other forge keeps gh-axi.
   if [ "$FORGE" = forgejo ]; then
     FORGE_RULE_LINE="Use tea for Forgejo operations and chrome-devtools-axi for browser operations."
+  elif [ "$FORGE" = ado ]; then
+    FORGE_RULE_LINE="Use az repos / az pipelines / az boards for Azure DevOps operations and chrome-devtools-axi for browser operations."
   elif [ "$FORGE" = external ]; then
     FORGE_RULE_LINE="Publish only through the review tool your Definition of done names, and use chrome-devtools-axi for browser operations."
   else
