@@ -204,6 +204,7 @@ One `key=value` per line, `#` starting a comment line, the last value of a key w
 - Any other key is the job's own setting, read by the job itself.
 
 `bin/fm-schedule.sh tick` is the one hourly timer per home.
+A launchd `StartInterval` job fires once on wake after the laptop sleeps, so the first tick after it opens is the one that tries.
 It runs every enabled job that is due and records the last attempt in `state/schedules/<name>.last` (time, `run`, `skip` or `error`, and a one-line reason); a failing job never stops the others, and a job that runs longer than 15 minutes is recorded as an error.
 A `daily` or `weekly` job counts as done once it has a `run` for the current period (since local midnight, or since the most recent configured weekday), so a skipped or failed attempt is retried at the next tick and a missed week is caught up; an `hourly` job runs at most once per 50 minutes.
 A job decides for itself whether to do its work: exit 0 is a `run`, a nonzero exit is an `error` with the last output line as the reason, and an output line `decision: skip - <reason>` is a `skip` with that reason (a `decision: <word> - <reason>` line otherwise supplies the reason of a `run`).
@@ -222,9 +223,8 @@ It is the first [scheduled job](#schedules-configschedules): copy [`docs/example
 This replaces the earlier `config/retro` file and its own launchd job: move its three keys into the schedule file, which is no longer read from `config/retro`.
 The file's `run` line is `fm-retro.sh tick --explain` with `cadence=daily`, and its job-specific keys are:
 
-- `quiet_minutes` (default 60): no worker agent of this home is working right now, and there has been no main-session chat activity for this long.
-  A lane counts as busy only when `bin/fm-crew-state.sh` reports its agent working, so an exited or idle agent and a lane held on the captain or finished never block the retro.
-  A lane whose state cannot be read counts as not busy only when its latest status is a declared paused, done, blocked, needs-decision, or failed line; otherwise the tick skips with "cannot determine liveness" and the reason instead of guessing.
+- `quiet_minutes` (default 15, `0` disables): no main-session chat activity for this long.
+  Workers never gate the retro, live or idle: the digest reviews only tasks that settled (done, failed, ready, cancelled, or finished in the backlog) since the last completed retro, and a task still being worked on is picked up by the first retro after it settles.
   Chat activity is read from the home's Claude session log, so it is detected on Claude Code only.
 - `max_used_percent` (default 80): the retro runs only while both the Claude `five_hour` and `seven_day` windows are at or under this percent used.
   Usage is read through `bin/fm-usage-warner.sh read`, the single quota-axi reader; an unreadable quota means do not run.

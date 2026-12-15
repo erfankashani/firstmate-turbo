@@ -17,27 +17,26 @@
 #          posts one `fm-inbox.sh note` naming the retro skill (daily, plus the
 #          weekly recap on the configured weekly day) and records it in
 #          state/retro.posted so it never posts twice for a period. Gates, in
-#          order: config/schedules/retro exists and is not enabled=no (absent = off); no retro posted or done
-#          for today; quiet - no worker agent of this home working right now
-#          (fm-crew-state.sh says working; an exited, idle, paused or done lane
-#          is not busy, secondmates are excluded) and no main-session chat activity
-#          for quiet_minutes (read from the Claude session log of this home,
-#          the one harness whose activity this can see); both Claude usage
-#          windows five_hour and seven_day at or under max_used_percent, read
-#          through `fm-usage-warner.sh read` (the one quota-axi reader), where
-#          an unreadable quota means do not run. A lane fm-crew-state.sh cannot
-#          read (for example herdr is not on PATH) counts as not busy only when
-#          its latest status is a declared paused, done, blocked, needs-decision
-#          or failed; otherwise the tick skips with "cannot determine liveness"
-#          rather than guessing. FM_CREW_STATE_CMD replaces fm-crew-state.sh
-#          (tests only). --explain prints the decision
-#          and reason; --dry-run decides without posting or recording.
+#          order: config/schedules/retro exists and is not enabled=no (absent = off); no
+#          retro posted or done for today; no main-session chat activity for
+#          quiet_minutes (default 15, 0 disables; read from the Claude session log
+#          of this home, the one harness whose activity this can see); both Claude
+#          usage windows five_hour and seven_day at or under max_used_percent, read
+#          through `fm-usage-warner.sh read` (the one quota-axi reader), where an
+#          unreadable quota means do not run. Workers never gate the retro, live
+#          or idle: the digest reviews only work that has settled. A launchd
+#          StartInterval job fires once on wake after sleep, so the first tick
+#          after the laptop opens is the one that tries. --explain prints the
+#          decision and reason; --dry-run decides without posting or recording.
 #          A missed day needs no catch-up logic: the next retro's digest window
 #          starts at the watermark.
 # digest   Print the retro digest (bin/fm-retro-digest.py) for the window since
 #          <time>: an epoch, an age such as 36h or 7d, or a YYYY-MM-DD day. With
 #          no --since the window starts at the last completed daily retro (the
 #          watermark), else 24 hours ago; --weekly starts it 7 days ago instead.
+#          Only tasks that settled in the window are reviewed (newest status line is
+#          done, failed, ready or cancelled, else the backlog's done date); a task
+#          still being worked on waits for the first retro after it settles.
 #          It reads only this home's own records and the session logs.
 # complete Record that a retro finished: appends "<kind> <period> <epoch>" to
 #          state/retro.done. <period> defaults to today's date (daily) or this
@@ -51,7 +50,7 @@ usage() { sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -n "${FM_HOME:-}" ] || { case "${1:-}" in -h|--help) ;; *) die "set FM_HOME" ;; esac; }
 STATE=${FM_STATE_OVERRIDE:-${FM_HOME:-}/state}
-# A launchd-style PATH lacks the user tool directories that lane state reads need.
+# A launchd-style PATH lacks the user tool directories quota-axi needs.
 PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
 CONFIG=${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/schedules/retro
 DONE_LOG=$STATE/retro.done
@@ -69,28 +68,6 @@ config_value() {
 
 logged() { grep -qs "^$1 $2 " "$POSTED_LOG" "$DONE_LOG"; }
 
-# Prints "busy <id>" for a lane whose agent is working now (fm-crew-state.sh, the
-# busy owner) and "unsure <id> <detail>" for an unreadable lane whose latest
-# status is not a declared wait or finish. Idle, exited, paused, done and other
-# non-working lanes print nothing.
-lane_liveness() {
-  local meta id out verb detail
-  for meta in "$STATE"/*.meta; do
-    [ -e "$meta" ] || continue
-    id=$(basename "$meta" .meta)
-    grep -qx 'kind=secondmate' "$meta" && continue
-    out=$(bash "${FM_CREW_STATE_CMD:-$SCRIPT_DIR/fm-crew-state.sh}" "$id" 2>/dev/null) || out='state: unknown'
-    case "$out" in
-      'state: working'*) echo "busy $id" ;;
-      'state: unknown'*)
-        verb=$(grep -E '^[a-z][a-z-]*( \[|:)' "$STATE/$id.status" 2>/dev/null | tail -n 1 | awk '{ sub(/[:[].*/, "", $1); print $1 }')
-        case "$verb" in paused|done|blocked|needs-decision|failed) continue ;; esac
-        detail=$(printf '%s' "$out" | awk -F ' · ' '{ print $3 }')
-        echo "unsure $id ${detail:-no detail}" ;;
-    esac
-  done
-}
-
 # Minutes since the newest Claude session log of this home, or empty when none.
 chat_idle_minutes() {
   local dir newest
@@ -102,7 +79,7 @@ chat_idle_minutes() {
 }
 
 cmd_tick() {
-  local explain=0 dry=0 today week weekly_day quiet_min max_pct live busy unsure idle usage w5 w7 text
+  local explain=0 dry=0 today week weekly_day quiet_min max_pct idle usage w5 w7 text
   while [ $# -gt 0 ]; do
     case "$1" in
       --explain) explain=1 ;;
@@ -114,20 +91,15 @@ cmd_tick() {
   skip() { [ "$explain" = 0 ] || echo "decision: skip - $1"; exit 0; }
   [ -f "$CONFIG" ] || skip "off: no config/schedules/retro"
   [ "$(config_value enabled yes)" = yes ] || skip "off: enabled=no in config/schedules/retro"
-  quiet_min=$(config_value quiet_minutes 60)
+  quiet_min=$(config_value quiet_minutes 15)
   max_pct=$(config_value max_used_percent 80)
   weekly_day=$(config_value weekly_day Mon)
   case "$quiet_min$max_pct" in *[!0-9]*|'') die "config/schedules/retro: quiet_minutes and max_used_percent must be whole numbers" ;; esac
   today=$(date +%Y-%m-%d)
   week=$(date +%G-W%V)
   logged daily "$today" && skip "a daily retro is already posted or done for $today"
-  live=$(lane_liveness)
-  busy=$(printf '%s\n' "$live" | sed -n 's/^busy //p' | tr '\n' ' ')
-  [ -z "$busy" ] || skip "busy: workers working now: $busy"
-  unsure=$(printf '%s\n' "$live" | sed -n 's/^unsure //p' | tr '\n' ';')
-  [ -z "$unsure" ] || skip "cannot determine liveness: $unsure"
   idle=$(chat_idle_minutes)
-  [ -z "$idle" ] || [ "$idle" -ge "$quiet_min" ] || skip "busy: main session active $idle min ago (quiet needs $quiet_min)"
+  [ -z "$idle" ] || [ "$idle" -ge "$quiet_min" ] || [ "$quiet_min" = 0 ] || skip "busy: main session active $idle min ago (quiet needs $quiet_min)"
   usage=$(bash "$SCRIPT_DIR/fm-usage-warner.sh" read 2>&1) || skip "quota unreadable: $usage"
   w5=$(printf '%s\n' "$usage" | awk -F'\t' '$1 == "five_hour" { print $2 }')
   w7=$(printf '%s\n' "$usage" | awk -F'\t' '$1 == "seven_day" { print $2 }')

@@ -40,6 +40,7 @@ MD
   printf '# Report\n' > "$MAIN/data/fast-a/report.md"
   printf '# Study\n' > "$MAIN/data/token-usage-study/report.md"
   printf 'one learning\n' > "$MAIN/data/learnings.md"
+  printf 'done [at=%s]: ready in branch\n' "$(($(date +%s) - 120))" > "$MAIN/state/heavy.status"
 
   python3 -I - "$HOME" "$MAIN" <<'PY'
 import json, os, re, sqlite3, sys, time
@@ -166,7 +167,7 @@ test_tick_gate() {
   assert_equals "" "$(tick)" "a skipping tick is silent"
 
   mkdir -p "$MAIN/config/schedules"
-  printf '# retro\nquiet_minutes=60\nmax_used_percent=80\nweekly_day=Mon\n' > "$MAIN/config/schedules/retro"
+  printf '# retro\nquiet_minutes=15\nmax_used_percent=80\nweekly_day=Mon\n' > "$MAIN/config/schedules/retro"
   out=$(tick --explain --dry-run)
   assert_contains "$out" "decision: post (dry run, nothing posted) - quiet, five_hour 10%, seven_day 10%" "a quiet, low-usage home passes"
   assert_equals 0 "$(notes)" "a dry run posts nothing"
@@ -195,56 +196,36 @@ test_tick_gate() {
   pass "retro: the tick gate skips on off, chat activity, usage over either window and unreadable quota"
 }
 
-# The same tick with a launchd-like PATH that has only the stubs and system directories.
-tick_minimal_path() {
-  ln -sf "$(command -v jq)" "$TMP_ROOT/fakebin/jq"
-  env -i HOME="$HOME" FM_HOME="$MAIN" PATH="$TMP_ROOT/fakebin:/usr/bin:/bin:/usr/sbin:/sbin" /bin/bash "$RETRO" tick "$@"
-}
-
-test_tick_lane_liveness() {
-  local out full minimal
+# Workers, live or idle, never gate the tick; quiet_minutes defaults to 15 and 0 disables it.
+test_tick_ignores_workers_and_quiet_default() {
+  local out
   reset_tick
   touch -t 202001010000 "$SESSION.off"
   mv -f "$SESSION.off" "$SESSION"
   printf 'window=fm:fm-w\nkind=ship\n' > "$MAIN/state/w.meta"
+  printf 'working [at=1]: on it\n' > "$MAIN/state/w.status"
   cat > "$TMP_ROOT/fakebin/crew-state" <<'STUB'
 #!/usr/bin/env bash
 printf 'state: %s · source: pane · stub detail\n' "$FAKE_LANE"
 STUB
   chmod +x "$TMP_ROOT/fakebin/crew-state"
   export FM_CREW_STATE_CMD=$TMP_ROOT/fakebin/crew-state
-
-  out=$(FAKE_LANE=working tick --explain)
-  assert_contains "$out" "skip - busy: workers working now: w" "an agent that is working now is busy"
-  for state in "done" parked paused failed blocked; do
+  for state in working idle unknown parked exited; do
     out=$(FAKE_LANE=$state tick --explain --dry-run)
-    assert_contains "$out" "decision: post" "a lane reading $state is not busy"
+    assert_contains "$out" "decision: post" "a lane reading $state does not block the retro"
   done
-  out=$(FAKE_LANE=unknown tick --explain)
-  assert_contains "$out" "skip - cannot determine liveness: w stub detail" "an unreadable lane with no declared wait is neither busy nor quiet"
-  for verb in paused "done"; do
-    printf '%s [at=1]: held on the captain\n' "$verb" > "$MAIN/state/w.status"
-    out=$(FAKE_LANE=unknown tick --explain --dry-run)
-    assert_contains "$out" "decision: post" "an unreadable lane whose latest status is $verb is not busy"
-  done
-  printf 'working [at=1]: on it\n' > "$MAIN/state/w.status"
-  out=$(FAKE_LANE=unknown tick --explain)
-  assert_contains "$out" "skip - cannot determine liveness" "a later working status does not count as a declared wait"
-
-  # The decision must not depend on PATH: the real crew-state cannot reach any backend here either way.
   unset FM_CREW_STATE_CMD
-  for verb in paused working; do
-    printf '%s [at=1]: x\n' "$verb" > "$MAIN/state/w.status"
-    full=$(tick --explain --dry-run | sed 's/ - Retro due.*//')
-    minimal=$(tick_minimal_path --explain --dry-run | sed 's/ - Retro due.*//')
-    assert_equals "$full" "$minimal" "the $verb lane decides the same under a minimal PATH"
-  done
-  printf 'paused [at=1]: x\n' > "$MAIN/state/w.status"
-  assert_contains "$(tick_minimal_path --explain --dry-run)" "decision: post" "a declared wait is quiet under a minimal PATH"
-  printf 'working [at=1]: x\n' > "$MAIN/state/w.status"
-  assert_contains "$(tick_minimal_path --explain)" "skip - cannot determine liveness" "an unreadable working lane is reported, not guessed, under a minimal PATH"
-  rm -f "$MAIN/state/w.status"
-  pass "retro: a lane is busy only while its agent is working, and unreadable lanes are reported not guessed"
+  rm -f "$MAIN/state/w.status" "$MAIN/state/w.meta"
+
+  printf '# retro\nenabled=yes\n' > "$MAIN/config/schedules/retro"
+  touch "$SESSION"
+  assert_contains "$(tick --explain)" "skip - busy: main session active 0 min ago (quiet needs 15)" "quiet_minutes defaults to 15"
+  touch -t "$(date -v-20M +%Y%m%d%H%M 2>/dev/null || date -d '20 minutes ago' +%Y%m%d%H%M)" "$SESSION"
+  assert_contains "$(tick --explain --dry-run)" "decision: post" "20 minutes of quiet passes the 15 minute default"
+  touch "$SESSION"
+  printf '# retro\nquiet_minutes=0\n' > "$MAIN/config/schedules/retro"
+  assert_contains "$(tick --explain --dry-run)" "decision: post" "quiet_minutes=0 disables the chat gate"
+  pass "retro: workers never block the tick, quiet_minutes defaults to 15 and 0 disables it"
 }
 
 test_tick_posts_once() {
@@ -276,6 +257,21 @@ test_tick_posts_once() {
   pass "retro: a passing tick posts one note, records it and never double-posts"
 }
 
+test_digest_defers_unsettled() {
+  local out now=$(date +%s)
+  printf 'working [at=%s]: busy\n' "$((now - 600))" > "$MAIN/state/wip.status"
+  out=$(digest --since 1d)
+  lacks "^wip " "$out" "a task still being worked on is left out of the window"
+  assert_contains "$out" "not settled in the window, left for the first retro after they settle: wip" "the deferred task is named"
+  printf 'ready [at=%s]: PR\n' "$((now - 5))" >> "$MAIN/state/wip.status"
+  out=$(digest --since "$((now - 300))")
+  matches "^wip " "$out" "a task that settled after the watermark is in the next window though it started before it"
+  printf 'working [at=%s]: again\n' "$((now - 1))" >> "$MAIN/state/wip.status"
+  lacks "^wip " "$(digest --since "$((now - 300))")" "a task that resumed is in flight again"
+  rm -f "$MAIN/state/wip.status"
+  pass "retro: the digest reviews only settled work and picks a task up after it settles"
+}
+
 test_disabled_and_moved() {
   local out
   printf 'enabled=no\n' >> "$MAIN/config/schedules/retro"
@@ -292,6 +288,7 @@ write_fixture
 test_digest_flags_outliers
 test_since_forms_and_watermark
 test_tick_gate
-test_tick_lane_liveness
+test_tick_ignores_workers_and_quiet_default
+test_digest_defers_unsettled
 test_tick_posts_once
 test_disabled_and_moved

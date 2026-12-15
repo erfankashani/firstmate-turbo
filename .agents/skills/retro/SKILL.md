@@ -9,7 +9,7 @@ metadata:
 # Retro
 
 The retro is the captain's blind-spot finder: a scout that reviews what the fleet did since the last retro and reports patterns in the ways of working, never one-off trivia.
-`bin/fm-retro.sh tick` (run by the shared scheduler, gated on quiet and quota, opt-in through `config/schedules/retro`) posts the inbox note that names this skill.
+`bin/fm-retro.sh tick` (run by the shared scheduler, gated on chat quiet and quota, opt-in through `config/schedules/retro`) posts the inbox note that names this skill.
 Everything stays local: a retro publishes nothing and changes no project.
 
 ## Dispatch (firstmate)

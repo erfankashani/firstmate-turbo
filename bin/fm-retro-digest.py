@@ -36,6 +36,7 @@ SUPERVISION_SHARE, SUPERVISION_USD = 0.4, 5
 
 ITEM = re.compile(r"^- \[(.)\] (\S+) - (.*)$")
 FIELD = re.compile(r"\(([a-z-]+)(?::| )\s*([^)]*)\)")
+SETTLE = ("done", "failed", "ready", "cancelled")  # status verbs that end a task's work until it resumes
 STATUS = re.compile(r"^([a-z][a-z-]*)((?:\s*\[[^\]]*\])*)\s*:")
 
 
@@ -85,6 +86,26 @@ def status_events(*paths):
                     events.append((m[1], int(at[1]) if at else None))
             return events
     return []
+
+
+def settled_at(events, item, until):
+    """Epoch the task's work settled, or None while it is still being worked on.
+
+    The newest status line decides: a settle verb settles it, anything else (a task that
+    resumed after settling included) leaves it in flight. Without status epochs the backlog
+    decides: in flight is open, a done or reported date is that day's end (capped at the window end,
+    so a day-only record can repeat in the next window but is never lost).
+    """
+    stamped = [(at, v) for v, at in events if at]
+    if stamped:
+        at, verb = max(stamped)
+        return at if verb in SETTLE else None
+    if item.get("section") == "in flight":
+        return None
+    for k in ("done", "reported"):
+        if item.get(k):
+            return min(until, int(datetime.strptime(item[k], "%Y-%m-%d").timestamp()) + 86399)
+    return None
 
 
 def pipeline_runs(branch, since, until):
@@ -145,13 +166,19 @@ def gather(home, since, until):
         if source["task"] and source["role"] == "worker" and "/subagents/" not in path:
             logs[source["task"]].append(path)
 
-    ids = set(wakes) | set(calls) | {i for i, it in items.items()
+    stamped = {os.path.basename(f)[:-7] for f in glob.glob(os.path.join(state, "*.status"))
+               if any(at and at >= since for _, at in status_events(f))}
+    ids = set(wakes) | set(calls) | stamped | {i for i, it in items.items()
                                      if it["section"] == "in flight" or any(day(since) <= it.get(k, "") <= day(until) for k in ("since", "done", "reported"))}
-    tasks = {}
+    tasks, deferred = {}, []
     for task in sorted(ids):
         it = items.get(task, {"id": task, "title": task, "open": None, "section": "unlisted"})
         meta = dash.read_meta(os.path.join(state, task + ".meta"))
         events = status_events(os.path.join(state, task + ".status"), os.path.join(data, task, "status.log"))
+        done_at = settled_at(events, it, until)
+        if done_at is None or not since < done_at <= until:
+            deferred.append(task)
+            continue
         events = [(v, at) for v, at in events if at is None or since <= at <= until]
         stamps = calls.get(task, []) + [at for _, at in events if at]
         runs = pipeline_runs(meta.get("branch") or "fm/" + task, since, until)
@@ -167,7 +194,7 @@ def gather(home, since, until):
             tokens=sum(r[1] for r in spent.values()), unpriced=sum(r[2] for r in spent.values()),
             roles={role: r[0] for role, r in spent.items()},
             logs=sorted(logs.get(task, []), key=lambda p: -os.path.getsize(p))[:2])
-    return dict(tasks=tasks, items=items, verdicts=verdicts, silent=silent, supervision=supervision, data=data, home=home)
+    return dict(tasks=tasks, deferred=deferred, items=items, verdicts=verdicts, silent=silent, supervision=supervision, data=data, home=home)
 
 
 def holds(items, until):
@@ -228,6 +255,8 @@ def render(g, since, until):
         lines.append("%s %s %s %s active=%s runs=%d/rounds=%d sessions=%d wakes=%s events=%s cost=$%.2f%s %s" % (
             id_, t["kind"], t["repo"], t["section"], span(t["life"]), len(t["runs"]), t["rounds"], t["sessions"],
             dict(t["wakes"]) or 0, dict(t["events"]) or 0, t["usd"], "+unpriced" if t["unpriced"] else "", t["model"]))
+    if g["deferred"]:
+        lines.append("(%d tasks not settled in the window, left for the first retro after they settle: %s)" % (len(g["deferred"]), ", ".join(g["deferred"])))
     lines.append("(%d more tasks with no recorded activity in the window: %s)" % (len(quiet), ", ".join(quiet)) if quiet else "(every task had activity)")
     held = holds(g["items"], until)
     lines += ["", "## Captain holds (id, days, open)"] + ["%s %d %s" % (i, d, "open" if o else "closed") for i, d, o in held[:10]]

@@ -6,8 +6,8 @@ cadence=daily
 enabled=yes
 run=fm-retro.sh tick --explain
 
-# No worker active and no main-session chat for this many minutes.
-quiet_minutes=60
+# No main-session chat for this many minutes (0 disables); workers never block the retro.
+quiet_minutes=15
 
 # Run only while both Claude windows (five_hour, seven_day) are at or under this percent used.
 max_used_percent=80
