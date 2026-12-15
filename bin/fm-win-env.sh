@@ -23,6 +23,7 @@ case "${OSTYPE:-$(uname -s 2>/dev/null || true)}" in
           ;;
       esac
       _fm_node_env=${FM_CONDA_NODE_ENV:-"$_fm_win_home/AppData/Local/miniconda3/envs/NodeEnv"}
+      _fm_conda_base=${FM_CONDA_BASE:-"$_fm_win_home/AppData/Local/miniconda3"}
       _fm_git_root="$_fm_win_home/AppData/Local/Programs/Git"
       _fm_herdr_bin="$_fm_win_home/AppData/Local/Programs/Herdr/bin"
       _fm_agy_bin="$_fm_win_home/AppData/Local/agy/bin"
@@ -33,6 +34,8 @@ case "${OSTYPE:-$(uname -s 2>/dev/null || true)}" in
         "$_fm_node_env" \
         "$_fm_node_env/Scripts" \
         "$_fm_node_env/Library/bin" \
+        "$_fm_conda_base" \
+        "$_fm_conda_base/Scripts" \
         "$_fm_git_root/bin" \
         "$_fm_git_root/usr/bin" \
         "$_fm_herdr_bin" \
@@ -51,7 +54,7 @@ case "${OSTYPE:-$(uname -s 2>/dev/null || true)}" in
       [ -z "$_fm_prepend" ] || PATH="$_fm_prepend:$PATH"
       export PATH
       _FM_WIN_ENV_APPLIED=1
-      unset _fm_win_home _fm_drive _fm_node_env _fm_git_root _fm_herdr_bin _fm_agy_bin _fm_az_bin _fm_gh_bin _fm_prepend _fm_d
+      unset _fm_win_home _fm_drive _fm_node_env _fm_conda_base _fm_git_root _fm_herdr_bin _fm_agy_bin _fm_az_bin _fm_gh_bin _fm_prepend _fm_d
     fi
     ;;
 esac

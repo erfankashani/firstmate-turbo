@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -130,7 +131,26 @@ def load(home):
 # ---------------------------------------------------------------- the shared timer
 
 def label(home):
+    if sys.platform == "win32":
+        return "Firstmate-Schedule-" + hashlib.sha1(home.encode()).hexdigest()[:10]
     return "com.firstmate.schedule." + hashlib.sha1(home.encode()).hexdigest()[:10]
+
+
+def find_bash():
+    if sys.platform != "win32":
+        return "bash"
+    candidates = [
+        os.path.join(os.environ.get("USERPROFILE", ""), "AppData", "Local", "Programs", "Git", "bin", "bash.exe"),
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files (x86)\Git\bin\bash.exe",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+    found = shutil.which("bash")
+    if found and not found.lower().endswith(r"\system32\bash.exe"):
+        return found
+    return "bash"
 
 
 def plist_path(home):
@@ -138,7 +158,18 @@ def plist_path(home):
 
 
 def timer_status(home):
-    """Read-only: 'running', 'not loaded' (plist present), 'not installed' or 'unsupported' (not macOS)."""
+    """Read-only: 'running', 'not loaded' (plist/task disabled), 'not installed' or 'unsupported'."""
+    if sys.platform == "win32":
+        try:
+            done = subprocess.run(["schtasks", "/Query", "/TN", label(home), "/FO", "LIST"],
+                                  capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            return "unsupported"
+        if done.returncode != 0:
+            return "not installed"
+        if re.search(r"(?im)^Status:\s*Disabled\b", done.stdout):
+            return "not loaded"
+        return "running"
     if sys.platform != "darwin":
         return "unsupported"
     if not os.path.isfile(plist_path(home)):
@@ -184,13 +215,75 @@ def uninstall(home):
     print("uninstalled: " + path)
 
 
+def win_runner_path(home):
+    return os.path.normpath(os.path.join(dirs(home)[1], "run-tick.ps1"))
+
+
+def install_windows(home):
+    if sys.platform != "win32":
+        sys.exit("fm-schedule: Windows Task Scheduler is Windows only")
+    bash_bin = find_bash()
+    sched_sh = os.path.join(BIN, "fm-schedule.sh").replace("\\", "/")
+    home_posix = home.replace("\\", "/")
+    runner = win_runner_path(home)
+    os.makedirs(os.path.dirname(runner), exist_ok=True)
+    with open(runner, "w", encoding="utf-8") as f:
+        f.write("$env:FM_HOME = '%s'\n" % home_posix.replace("'", "''"))
+        f.write("& '%s' '%s' tick\n" % (bash_bin.replace("'", "''"), sched_sh.replace("'", "''")))
+    task_name = label(home)
+    ps_reg = (
+        "$a = New-ScheduledTaskAction -Execute 'powershell.exe' "
+        "-Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"%s\"'; "
+        "$t = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) "
+        "-RepetitionInterval (New-TimeSpan -Hours 1) -RepetitionDuration (New-TimeSpan -Days 3650); "
+        "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable; "
+        "Register-ScheduledTask -TaskName '%s' -Action $a -Trigger $t -Settings $s -Force | Out-Null"
+    ) % (runner.replace("'", "''"), task_name.replace("'", "''"))
+    done = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_reg],
+        capture_output=True, text=True,
+    )
+    if done.returncode:
+        sys.exit("fm-schedule: Register-ScheduledTask failed for %s: %s" % (task_name, (done.stderr or done.stdout).strip()))
+    print("installed: " + task_name)
+
+
+def uninstall_windows(home):
+    if sys.platform != "win32":
+        sys.exit("fm-schedule: Windows Task Scheduler is Windows only")
+    task_name = label(home)
+    subprocess.run(["schtasks", "/Delete", "/TN", task_name, "/F"], capture_output=True, text=True)
+    runner = win_runner_path(home)
+    if os.path.exists(runner):
+        os.remove(runner)
+    print("uninstalled: " + task_name)
+
+
+def install_timer(home):
+    if sys.platform == "darwin":
+        install(home)
+    elif sys.platform == "win32":
+        install_windows(home)
+    else:
+        sys.exit("fm-schedule: no OS timer installer for %s" % sys.platform)
+
+
+def uninstall_timer(home):
+    if sys.platform == "darwin":
+        uninstall(home)
+    elif sys.platform == "win32":
+        uninstall_windows(home)
+    else:
+        sys.exit("fm-schedule: no OS timer installer for %s" % sys.platform)
+
+
 # ---------------------------------------------------------------- the tick
 
 def attempt(home, rec):
     """Run one job. A line `decision: skip - <reason>` on its output records a skip, any other exit 0 a run."""
     env = dict(os.environ, FM_HOME=home, PATH=BIN + os.pathsep + os.environ.get("PATH", ""))
     try:
-        done = subprocess.run(["bash", "-c", rec["run"]], cwd=home, env=env, capture_output=True, text=True, timeout=JOB_TIMEOUT)
+        done = subprocess.run([find_bash(), "-c", rec["run"]], cwd=home, env=env, capture_output=True, text=True, timeout=JOB_TIMEOUT)
     except subprocess.TimeoutExpired:
         return "error", "timed out after %ds" % JOB_TIMEOUT
     except OSError as e:
@@ -246,7 +339,10 @@ def show(home):
 
 def main():
     p = argparse.ArgumentParser(description="Shared scheduler: run due jobs from config/schedules/ (docs/configuration.md \"Schedules\").")
-    p.add_argument("command", choices=["tick", "list", "install-launchd", "uninstall-launchd"])
+    p.add_argument("command", choices=[
+        "tick", "list", "install-timer", "uninstall-timer",
+        "install-launchd", "uninstall-launchd", "install-windows", "uninstall-windows",
+    ])
     p.add_argument("--dry-run", action="store_true", help="tick: say what is due without running or recording anything")
     args = p.parse_args()
     home = os.environ.get("FM_HOME")
@@ -255,8 +351,16 @@ def main():
     home = os.path.realpath(home)
     global OVERRIDES
     OVERRIDES = True
-    {"tick": lambda: tick(home, args.dry_run), "list": lambda: show(home),
-     "install-launchd": lambda: install(home), "uninstall-launchd": lambda: uninstall(home)}[args.command]()
+    {
+        "tick": lambda: tick(home, args.dry_run),
+        "list": lambda: show(home),
+        "install-timer": lambda: install_timer(home),
+        "uninstall-timer": lambda: uninstall_timer(home),
+        "install-launchd": lambda: install(home),
+        "uninstall-launchd": lambda: uninstall(home),
+        "install-windows": lambda: install_windows(home),
+        "uninstall-windows": lambda: uninstall_windows(home),
+    }[args.command]()
 
 
 if __name__ == "__main__":
