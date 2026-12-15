@@ -478,10 +478,20 @@ function render() {
   if (!D) return;
   $('machine').className = 'machine' + (D.machine && D.machine.strained.length ? ' strained' : '');
   $('machine').replaceChildren(...machine(D.machine));
+  const alerts = lost ? ['The dashboard server is not answering. Showing the last data received.'] : D.errors;
+  $('alerts').replaceChildren(...alerts.map(text => el('div', {class: 'alert'}, text)));
+  $('n-workers').textContent = D.workers.length;
+  $('n-waiting').textContent = D.unread_homes.length ? '' : D.holds.filter(needsNow).length;
+  $('n-artifacts').textContent = A ? A.length : '';
+  $('n-schedules').textContent = S ? S.schedules.length || '' : '';
+  $('n-usage').textContent = D.usage && D.usage.session.since != null ? usd(sum(D.usage.session.rows, 'usd')) : '';
   // Redraw only when something visible changed, so focus, hover and selection survive polling.
-  const next = JSON.stringify([state, lost, Math.floor(D.now / 60), {...D, now: 0, snapshot_at: !!D.snapshot_at}, state.view === 'artifacts' && (state.artifact ? B : A), state.view === 'schedules' && S]);
+  // An open artifact depends on nothing the poll refreshes, so its iframe and scroll position are never rebuilt.
+  const open = state.view === 'artifacts' && state.artifact;
+  const next = JSON.stringify(open ? [state, B] : [state, lost, Math.floor(D.now / 60), {...D, now: 0, snapshot_at: !!D.snapshot_at}, state.view === 'artifacts' && A, state.view === 'schedules' && S]);
   if (next === drawn) return;
   drawn = next;
+  const wide = [...document.querySelectorAll('.tablewrap')].map(n => n.scrollLeft);
   const focused = document.activeElement && document.activeElement.dataset.k;
   const usageRows = D.usage ? D.usage[state.win].rows : [];
   const projects = [...new Set([...D.workers, ...D.holds, ...usageRows, ...(state.view === 'artifacts' && !state.artifact && A || []), ...(state.view === 'schedules' && S ? S.schedules : [])].map(x => x.project).filter(Boolean).concat(state.repo === 'All' ? [] : [state.repo]))].sort();
@@ -491,16 +501,10 @@ function render() {
     b.onclick = () => { state.repo = p; render(); };
     return b;
   }));
-  const alerts = lost ? ['The dashboard server is not answering. Showing the last data received.'] : D.errors;
-  $('alerts').replaceChildren(...alerts.map(text => el('div', {class: 'alert'}, text)));
   const [sub, body] = {workers, waiting, usage, artifacts, schedules}[state.view]();
   $('head').replaceChildren(el('h2', null, {workers: 'Workers', waiting: 'Waiting on you', usage: 'Usage', artifacts: 'Artifacts', schedules: 'Schedules'}[state.view]), el('span', {class: 'mute'}, sub));
   $('view').replaceChildren(...body.filter(Boolean));
-  $('n-workers').textContent = D.workers.length;
-  $('n-waiting').textContent = D.unread_homes.length ? '' : D.holds.filter(needsNow).length;
-  $('n-artifacts').textContent = A ? A.length : '';
-  $('n-schedules').textContent = S ? S.schedules.length || '' : '';
-  $('n-usage').textContent = D.usage && D.usage.session.since != null ? usd(sum(D.usage.session.rows, 'usd')) : '';
+  document.querySelectorAll('.tablewrap').forEach((n, i) => { n.scrollLeft = wide[i] || 0; });
   if (focused) { const again = [...document.querySelectorAll('[data-k]')].find(n => n.dataset.k === focused); again && again.focus({preventScroll: true}); }
 }
 
