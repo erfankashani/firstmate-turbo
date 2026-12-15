@@ -124,7 +124,7 @@ const $ = id => document.getElementById(id);
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) v != null && n.setAttribute(k, v);
-  for (const k of kids.flat()) if (k != null && k !== false && k !== '') n.append(k);
+  for (const k of kids.flat(Infinity)) if (k != null && k !== false && k !== '') n.append(k);
   return n;
 }
 const state = { view: 'workers', repo: 'All', win: 'session', group: 'Task' };
@@ -176,10 +176,13 @@ function workerCard(w) {
   if (w.steps.length) {
     const done = w.steps.filter(s => s.s === 'done').length;
     const running = w.steps.filter(s => s.s === 'running');
+    const last = w.steps.filter(s => s.about && (s.s === 'done' || s.s === 'fail')).pop();
+    const say = s => s.n + (s.about ? ' ' + s.about : '');
+    const many = w.steps.length > 1;  // one step needs no step bar
     card.append(el('div', null,
-      el('div', {class: 'label'}, el('span', null, running.length ? `Running: ${running.map(s => s.n + (s.about ? ' ' + s.about : '')).join(', ')}` : 'Script steps'), el('span', null, `${done}/${w.steps.length}`)),
-      el('div', {class: 'segs'}, w.steps.map(s => el('i', {class: s.s, title: `${s.n}: ${s.s}`}))),
-      running.filter(s => s.t).map(s => [el('div', {class: 'label', style: 'margin-top:6px'}, el('span', null, s.n), el('span', null, `${s.d}/${s.t}`)),
+      el('div', {class: 'label'}, el('span', null, running.length ? `Running: ${running.map(say).join(', ')}` : last ? `${last.s === 'fail' ? 'Failed' : 'Finished'}: ${say(last)}` : 'Script steps'), many && el('span', null, `${done}/${w.steps.length}`)),
+      many && el('div', {class: 'segs'}, w.steps.map(s => el('i', {class: s.s, title: `${s.n}: ${s.s}`}))),
+      running.filter(s => s.t).map(s => [el('div', {class: 'label', style: 'margin-top:6px'}, el('span', null, s.n), el('span', null, `${s.d}/${s.t} (${Math.floor(100 * s.d / s.t)}%)`)),
         el('div', {class: 'counter'}, el('b', {style: `width:${Math.min(100, 100 * s.d / s.t)}%`}))])));
   }
   if (w.pipe.length) {

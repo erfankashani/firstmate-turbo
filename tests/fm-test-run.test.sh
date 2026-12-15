@@ -1694,6 +1694,64 @@ SH
   pass "the automatic --changed bound gives the slow watcher suite at least 1500s"
 }
 
+# `hinted` bounds each script by its own CI hint (3x, never under 180s), so a
+# hang is cut in minutes instead of at the flat --changed bound.
+test_hinted_bound_follows_each_scripts_ci_hint() {
+  local tmp repo rc
+  tmp=$(mktemp -d)
+  repo="$tmp/repo"
+  mkdir -p "$repo/bin" "$repo/tests"
+  cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  cat >"$repo/bin/fm-timeout-lib.sh" <<'SH'
+fm_run_timed() {
+  printf '%s\n' "$1" >>bound-secs
+  shift
+  "$@"
+}
+SH
+  printf 'tests/fm-slow.test.sh\t200000\n' >"$repo/tests/fm-test-ci-timings.tsv"
+  printf '#!/usr/bin/env bash\necho ok\n' >"$repo/tests/fm-slow.test.sh"
+  printf '#!/usr/bin/env bash\necho ok\n' >"$repo/tests/fm-fresh.test.sh"
+  set +e
+  (cd "$repo" && bin/fm-test-run.sh --per-script-timeout-secs hinted tests/fm-slow.test.sh tests/fm-fresh.test.sh) \
+    >"$tmp/out" 2>"$tmp/err"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "hinted run must pass, got $rc: $(cat "$tmp/out" "$tmp/err")"
+  [ "$(cat "$repo/bound-secs")" = $'600\n180' ] \
+    || fail "hinted bounds must be 3x the hint and the 180s floor, got: $(cat "$repo/bound-secs")"
+  rm -rf "$tmp"
+  pass "--per-script-timeout-secs hinted bounds each script at 3x its CI hint, never under 180s"
+}
+
+# A script that leaves a process holding its output must not hold the serial,
+# streamed run open: the runner moves on once the script itself exits.
+test_streamed_run_does_not_wait_on_a_leftover_output_holder() {
+  local tmp repo rc start elapsed holder
+  tmp=$(mktemp -d)
+  repo="$tmp/repo"
+  mkdir -p "$repo/bin" "$repo/tests"
+  cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  # shellcheck disable=SC2016 # expands inside the fixture script
+  printf '#!/usr/bin/env bash\n( sleep 30 & echo $! >"%s/holder" )\necho "ok - left a holder"\n' "$tmp" \
+    >"$repo/tests/fm-holder.test.sh"
+  start=$(date +%s)
+  set +e
+  (cd "$repo" && bin/fm-test-run.sh --jobs 1 tests/fm-holder.test.sh) >"$tmp/out" 2>&1
+  rc=$?
+  set -e
+  elapsed=$(( $(date +%s) - start ))
+  holder=$(cat "$tmp/holder" 2>/dev/null)
+  [ -z "$holder" ] || kill "$holder" 2>/dev/null
+  [ "$rc" -eq 0 ] || fail "the run must pass, got $rc: $(cat "$tmp/out")"
+  [ "$elapsed" -lt 15 ] || fail "the run waited ${elapsed}s on the leftover holding its output"
+  assert_contains "$(cat "$tmp/out")" 'ok - left a holder' "the script's output still streams"
+  rm -rf "$tmp"
+  pass "a streamed script that leaves its output held does not hold the run open"
+}
+
 test_max_wall_ms_is_a_result_not_advice() {
   local tmp repo runner fast rc summary_duration budget_duration
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-budget.XXXXXX")
@@ -2059,6 +2117,8 @@ test_changed_t3_sources_select_their_readers
 test_concurrent_runs_are_ordered_longest_first
 test_per_script_timeout_bounds_a_hang
 test_changed_bound_gives_slow_watcher_suites_headroom
+test_hinted_bound_follows_each_scripts_ci_hint
+test_streamed_run_does_not_wait_on_a_leftover_output_holder
 test_max_wall_ms_is_a_result_not_advice
 test_jobs_parallel_scheduler_and_failure_propagation
 test_herdr_ci_family_run_has_a_step_timeout

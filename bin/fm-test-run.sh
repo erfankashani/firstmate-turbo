@@ -68,12 +68,15 @@
 #                   scripts run serially after all concurrent phases. Default is
 #                   1 (serial) except for plain --changed and a plain list of
 #                   script paths, which use the bounded automatic scheduler.
-#   --per-script-timeout-secs N
+#   --per-script-timeout-secs N|hinted
 #                   terminate a script that runs longer than N seconds and
 #                   record it as exit 124 (0 disables, the default). The
 #                   --changed applies 1500s automatically, above the current
 #                   slowest CI hint with margin; exceeding it becomes a bounded
-#                   failure, not proof of a hang. --max-wall-ms is checked
+#                   failure, not proof of a hang. `hinted` bounds each script
+#                   at 3x its CI hint in tests/fm-test-ci-timings.tsv, never
+#                   under 180s, so a hang is cut in minutes rather than at the
+#                   flat bound. --max-wall-ms is checked
 #                   after the run and so cannot catch a hang on its own.
 #                   External interruption cleanup is outside this runner's
 #                   guarantee; configured per-script bounds remain authoritative.
@@ -199,6 +202,13 @@ PER_SCRIPT_TIMEOUT_SECS=0
 # bounded failure instead of an unbounded suite, which is the shape that
 # silently outruns a caller's invocation budget.
 CHANGED_DEFAULT_TIMEOUT_SECS=1500
+
+# --per-script-timeout-secs hinted: each script's bound is this multiple of its
+# CI hint (unhinted scripts use the serial default weight), never under the
+# floor. CI hints are loaded-runner medians, so 3x leaves a slower local host
+# headroom while a hang still ends in minutes.
+HINTED_TIMEOUT_FACTOR=3
+HINTED_TIMEOUT_FLOOR_SECS=180
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
@@ -2117,7 +2127,9 @@ if [ -n "$MAX_WALL_MS" ]; then
 fi
 
 case "$PER_SCRIPT_TIMEOUT_SECS" in
-  ''|*[!0-9]*) die "--per-script-timeout-secs requires a whole number of seconds (0 disables)" ;;
+  hinted) ;;
+  ''|*[!0-9]*) die "--per-script-timeout-secs requires a whole number of seconds (0 disables) or hinted" ;;
+  *) PER_SCRIPT_TIMEOUT_SECS=$((10#$PER_SCRIPT_TIMEOUT_SECS)) ;;
 esac
 
 # Refuse before any suite is selected or run. The inspection modes execute
@@ -2245,7 +2257,7 @@ done
 # and --all is a deliberate complete regression.
 AUTO_CONCURRENCY=0
 if { [ "$MODE" = changed ] || [ "$MODE" = scripts ]; } && [ "$JOBS_EXPLICIT" -eq 0 ]; then
-  if [ "$MODE" = changed ] && [ "${#SCRIPTS[@]}" -gt 0 ] && [ "$PER_SCRIPT_TIMEOUT_SECS" -eq 0 ]; then
+  if [ "$MODE" = changed ] && [ "${#SCRIPTS[@]}" -gt 0 ] && [ "$PER_SCRIPT_TIMEOUT_SECS" = 0 ]; then
     PER_SCRIPT_TIMEOUT_SECS=$CHANGED_DEFAULT_TIMEOUT_SECS
   fi
   auto_admissible=0
@@ -2328,7 +2340,7 @@ if [ "$JOBS" -gt 1 ]; then
   rm -f "$SCHEDULE_TMP"
 fi
 
-if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
+if [ "$PER_SCRIPT_TIMEOUT_SECS" != 0 ]; then
   [ -r "$ROOT/bin/fm-timeout-lib.sh" ] || die "per-script timeout helper not found: bin/fm-timeout-lib.sh"
   # shellcheck source=bin/fm-timeout-lib.sh
   . "$ROOT/bin/fm-timeout-lib.sh"
@@ -2432,13 +2444,36 @@ record_script_result() {
   TOTAL=$((TOTAL + 1))
 }
 
+# The bound in seconds for one script, 0 when unbounded.
+script_bound_secs() {  # <script>
+  local secs
+  [ "$PER_SCRIPT_TIMEOUT_SECS" = hinted ] || { printf '%s\n' "$PER_SCRIPT_TIMEOUT_SECS"; return; }
+  secs=$(( ($(portable_serial_weight_for "$1") * HINTED_TIMEOUT_FACTOR + 999) / 1000 ))
+  [ "$secs" -ge "$HINTED_TIMEOUT_FLOOR_SECS" ] || secs=$HINTED_TIMEOUT_FLOOR_SECS
+  printf '%s\n' "$secs"
+}
+
+# Run <script> ($1), echoing its output live and copying it to <out> ($2)
+# through a fifo. Once the script exits, tee has 2s to drain: a process the
+# script left holding its output must not keep the run open.
+# shellcheck disable=SC2016 # expanded by the child bash
+STREAM_SCRIPT='mkfifo "$2.fifo" || exit 1
+tee "$2" <"$2.fifo" & tee_pid=$!
+bash "$1" >"$2.fifo" 2>&1
+rc=$? i=0
+while [ "$i" -lt 20 ] && kill -0 "$tee_pid" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+{ kill "$tee_pid" && wait "$tee_pid"; } 2>/dev/null
+rm -f "$2.fifo"
+exit "$rc"'
+
 # Run <script>, capturing output to <out>. <stream> 1 also echoes it live.
-# <id> only has to be unique within this run. When PER_SCRIPT_TIMEOUT_SECS is
+# <id> only has to be unique within this run. When the script's bound is
 # positive, a script that outruns it is terminated and reported as exit 124: a
 # hung script must become a bounded failure rather than an unbounded suite,
 # because an unbounded suite is what silently outruns its caller's budget.
 run_script_bounded() {  # <script> <out> <stream> <id>
-  local script=$1 out=$2 stream=$3 id=$4
+  local script=$1 out=$2 stream=$3 id=$4 bound
+  bound=$(script_bound_secs "$script")
   # Declaring the variables local first keeps the helper's export scoped to this
   # call and its child script, so the runner's own environment is left as the
   # caller had it.
@@ -2449,26 +2484,22 @@ run_script_bounded() {  # <script> <out> <stream> <id>
   : "$id"
   set +e
   if [ "$stream" -eq 1 ]; then
-    if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
-      # Expansion is intentionally deferred to the child bash passed to -c.
-      # shellcheck disable=SC2016
-      fm_run_timed "$PER_SCRIPT_TIMEOUT_SECS" bash -c \
-        'bash "$1" 2>&1 | tee "$2"; exit "${PIPESTATUS[0]}"' _ "$script" "$out"
-      rc=$?
+    if [ "$bound" -gt 0 ]; then
+      fm_run_timed "$bound" bash -c "$STREAM_SCRIPT" _ "$script" "$out"
     else
-      bash "$script" 2>&1 | tee "$out"
-      rc=${PIPESTATUS[0]}
+      bash -c "$STREAM_SCRIPT" _ "$script" "$out"
     fi
-  elif [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
-    fm_run_timed "$PER_SCRIPT_TIMEOUT_SECS" bash "$script" >"$out" 2>&1
+    rc=$?
+  elif [ "$bound" -gt 0 ]; then
+    fm_run_timed "$bound" bash "$script" >"$out" 2>&1
     rc=$?
   else
     bash "$script" >"$out" 2>&1
     rc=$?
   fi
-  if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ] && [ "$rc" -eq 124 ]; then
+  if [ "$bound" -gt 0 ] && [ "$rc" -eq 124 ]; then
     printf 'not ok - %s exceeded the per-script bound of %ss and was terminated\n' \
-      "$script" "$PER_SCRIPT_TIMEOUT_SECS" >>"$out"
+      "$script" "$bound" >>"$out"
     [ "$stream" -eq 1 ] && tail -1 "$out"
   fi
   return "$rc"
