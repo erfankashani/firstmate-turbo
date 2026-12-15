@@ -1,7 +1,7 @@
 ---
 name: firstmate-dashboard
 description: >-
-  Open the local web dashboard of workers, captain-held items, and token usage.
+  Open the local web dashboard of workers, captain-held items, token usage, and machine health.
   Use when the captain invokes /firstmate-dashboard, or asks to open, check, or stop the dashboard.
 user-invocable: true
 metadata:

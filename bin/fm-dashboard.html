@@ -31,6 +31,14 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-off
 .nav .n{font-size:12px;color:var(--dim)}
 .nav .n.hot:not(:empty){background:var(--wait);color:#111;border-radius:99px;padding:0 7px;font-weight:600}
 .side footer{margin-top:auto;padding:8px;font-size:12px;color:var(--dim)}
+.machine{margin:12px 0 8px;padding:10px 8px;border:1px solid var(--line);border-radius:8px;font-size:12px;color:var(--mute);display:flex;flex-direction:column;gap:8px}
+.machine:empty{display:none}
+.machine.strained{border-color:var(--wait);background:rgba(229,168,75,.08)}
+.machine .label{margin:0}
+.machine .counter{margin-top:3px}
+.machine .counter b.hot{background:var(--wait)}
+.machine .warn{color:var(--wait);font-weight:600}
+.machine .okay{color:var(--ok);font-weight:600}
 .main{padding:20px 24px 24px;min-width:0}
 .head{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;margin-bottom:12px}
 .chips,.seg{display:flex;flex-wrap:wrap;gap:6px}
@@ -91,6 +99,7 @@ tfoot td{font-weight:600;border-bottom:0;border-top:2px solid var(--line)}
   .side{border-right:0;border-bottom:1px solid var(--line);border-radius:0}
   .menu{position:static;min-height:0;flex-direction:row;flex-wrap:wrap;padding:8px}
   .brand,.side footer{display:none}
+  .machine{flex-basis:100%;margin:4px 0 0}
   .main{padding:16px 12px}
   .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
   .grid{grid-template-columns:minmax(0,1fr)}
@@ -107,6 +116,7 @@ tfoot td{font-weight:600;border-bottom:0;border-top:2px solid var(--line)}
     <button class="nav" data-view="workers">Workers <span class="n" id="n-workers"></span></button>
     <button class="nav" data-view="waiting">Waiting on you <span class="n hot" id="n-waiting"></span></button>
     <button class="nav" data-view="usage">Usage <span class="n" id="n-usage"></span></button>
+    <section class="machine" id="machine" aria-label="Machine" aria-live="polite"></section>
     <footer>Read-only<br>Refreshes itself<br><span id="updated"></span></footer>
   </div></nav>
   <main class="main">
@@ -275,10 +285,27 @@ function usage() {
     unpriced.length && el('p', {class: 'meta'}, `No list price for ${unpriced.join(', ')}: cost uses the figure in the log where there is one.`)].filter(Boolean)];
 }
 
+// Machine health; strained when the server names a reason.
+const gb = b => (b / 2 ** 30).toFixed(1);
+function machine(m) {
+  if (!m) return [];
+  const meter = (name, text, pct) => el('div', null, el('div', {class: 'label'}, el('span', null, name), el('span', null, text)),
+    el('div', {class: 'counter'}, el('b', {class: pct >= 90 ? 'hot' : null, style: `width:${Math.min(100, pct)}%`})));
+  return [
+    el('div', {class: 'label'}, el('strong', null, 'Machine'), m.strained.length ? el('span', {class: 'warn'}, 'Strained') : el('span', {class: 'okay'}, 'OK')),
+    meter('CPU', `${Math.round(m.cpu)}%`, m.cpu),
+    meter('Memory', `${gb(m.mem_used)} / ${gb(m.mem_total)} GB`, 100 * m.mem_used / m.mem_total),
+    el('div', {class: 'label'}, el('span', null, 'Load'), el('span', null, `${m.load[0].toFixed(1)} on ${m.cores} cores`)),
+    el('div', {class: 'label'}, el('span', null, 'Swap'), el('span', null, `${gb(m.swap_used)} GB in use`)),
+    m.strained.length > 0 && el('div', {class: 'warn'}, `${m.strained.join(', ')}. Consider pausing workers or running fewer at once.`)].filter(Boolean);
+}
+
 function render() {
   document.querySelectorAll('.nav').forEach(b => b.dataset.view === state.view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   $('updated').textContent = D ? (lost ? 'Server not answering. ' : '') + `Data from ${clock(D.now)}` : lost ? 'Server not answering' : '';
   if (!D) return;
+  $('machine').className = 'machine' + (D.machine && D.machine.strained.length ? ' strained' : '');
+  $('machine').replaceChildren(...machine(D.machine));
   // Redraw only when something visible changed, so focus, hover and selection survive polling.
   const next = JSON.stringify([state, lost, Math.floor(D.now / 60), {...D, now: 0, snapshot_at: !!D.snapshot_at}]);
   if (next === drawn) return;

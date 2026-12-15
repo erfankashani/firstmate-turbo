@@ -5,6 +5,9 @@ Started by bin/fm-dashboard.sh. Serves bin/fm-dashboard.html and /api/state on
 127.0.0.1 only. It never writes into a firstmate home, never signals a process
 and never calls a model.
 
+The machine readout (CPU, load, memory, swap) comes from /proc on Linux and
+from ps, sysctl and vm_stat on macOS, read on the same background refresh.
+
 Homes shown: FM_HOME, the paths in its gitignored config/dashboard-homes, and its
 registered local secondmates (from the fleet snapshot). Slow data (fleet
 snapshot, usage logs) is refreshed in the background only while a page polls.
@@ -28,7 +31,7 @@ from datetime import datetime
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 BIN = os.path.join(ROOT, "bin")
 USER_HOME = os.path.expanduser("~")
-SNAPSHOT_TTL, USAGE_TTL = 60, 5
+SNAPSHOT_TTL, USAGE_TTL, MACHINE_TTL = 60, 5, 5
 WEEK = 7 * 86400
 
 # API list prices in $/MTok: input, output, cache read. Cache writes cost 1.25x
@@ -533,6 +536,64 @@ def aggregate(calls, since, labels):
     return {"since": since, "rows": list(rows.values()), "unpriced": dict(unpriced)}
 
 
+# ---------------------------------------------------------------- machine
+
+# The machine is strained at CPU or memory use at or above these percents, a
+# 1-minute load above the core count, swap at or above this share of memory,
+# or macOS's own memory-pressure warning.
+CPU_STRAINED, MEM_STRAINED, SWAP_STRAINED = 90, 90, 0.25
+PROC = os.environ.get("FM_DASHBOARD_PROC", "/proc")  # tests point this at a fixture
+GB = 1 << 30
+
+
+def command(*args):
+    return subprocess.run(args, capture_output=True, text=True, timeout=10).stdout
+
+
+class Machine:
+    def __init__(self):
+        self.last_cpu = None
+
+    def cpu(self):  # percent busy across all cores
+        stat = os.path.join(PROC, "stat")
+        if os.path.exists(stat):
+            ticks = [int(x) for x in read_text(stat).split("\n", 1)[0].split()[1:9]]
+            now = (ticks[3] + ticks[4], sum(ticks))  # idle + iowait, total
+            last, self.last_cpu = self.last_cpu, now
+            idle, total = (now[0] - last[0], now[1] - last[1]) if last and now[1] > last[1] else now
+            return 100.0 * (total - idle) / total if total else 0.0
+        busy = sum(float(x) for x in command("ps", "-A", "-o", "%cpu=").split())
+        return min(100.0, busy / (os.cpu_count() or 1))
+
+    def memory(self):  # used, total, swap used, swap total, kernel pressure warning
+        meminfo = os.path.join(PROC, "meminfo")
+        if os.path.exists(meminfo):
+            m = {k: int(v.split()[0]) * 1024 for k, v in (line.split(":", 1) for line in read_text(meminfo).splitlines() if ":" in line)}
+            return m["MemTotal"] - m["MemAvailable"], m["MemTotal"], m["SwapTotal"] - m["SwapFree"], m["SwapTotal"], False
+        vm = command("vm_stat")
+        page = int(re.search(r"page size of (\d+)", vm).group(1))
+        n = {k: int(v) for k, v in re.findall(r"^\"?([^:\n\"]+)\"?:\s+(\d+)\.$", vm, re.M)}
+        used = (n["Anonymous pages"] - n["Pages purgeable"] + n["Pages wired down"] + n["Pages occupied by compressor"]) * page
+        swap = {k: float(v) * (GB if u == "G" else 1 << 20) for k, v, u in
+                re.findall(r"(total|used) = ([\d.]+)([MG])", command("sysctl", "-n", "vm.swapusage"))}
+        level = command("sysctl", "-n", "kern.memorystatus_vm_pressure_level").strip()  # 1 normal, 2 warn, 4 critical
+        return used, int(command("sysctl", "-n", "hw.memsize")), swap.get("used", 0), swap.get("total", 0), level not in ("", "1")
+
+    def collect(self):
+        cpu, cores = self.cpu(), os.cpu_count() or 1
+        used, total, swap, swap_total, pressure = self.memory()
+        loadavg = os.path.join(PROC, "loadavg")
+        load = [float(x) for x in read_text(loadavg).split()[:3]] if os.path.exists(loadavg) else list(os.getloadavg())
+        strained = [why for hit, why in (
+            (cpu >= CPU_STRAINED, "CPU %d%% busy" % cpu),
+            (load[0] > cores, "load %.1f on %d cores" % (load[0], cores)),
+            (used >= total * MEM_STRAINED / 100, "memory %d%% used" % (100 * used / total)),
+            (pressure, "macOS reports memory pressure"),
+            (swap >= total * SWAP_STRAINED, "%.1f GB in swap" % (swap / GB))) if hit]
+        return {"cpu": round(cpu, 1), "load": load, "cores": cores, "mem_used": used, "mem_total": total,
+                "swap_used": swap, "swap_total": swap_total, "strained": strained}
+
+
 # ---------------------------------------------------------------- server
 
 class Dashboard:
@@ -541,6 +602,7 @@ class Dashboard:
         self.snapshots = Snapshots(self.homes)
         self.snapshot = Cached(self.snapshots.collect, SNAPSHOT_TTL)
         self.usage = Cached(Usage(self.homes).collect, USAGE_TTL)
+        self.machine = Cached(Machine().collect, MACHINE_TTL)
 
     def state(self):
         snapshot_at = self.snapshot.get()
@@ -554,13 +616,13 @@ class Dashboard:
             held += holds(home, labels[home], snap)
             if home in self.snapshots.errors:
                 errors.append("%s home: state read failed (%s)" % (labels[home], self.snapshots.errors[home]))
-        usage = self.usage.get()
-        for cached in (self.snapshot, self.usage):
+        usage, machine = self.usage.get(), self.machine.get()
+        for cached in (self.snapshot, self.usage, self.machine):
             if cached.error:
                 errors.append(cached.error)
         return {"now": time.time(), "snapshot_at": snapshot_at, "homes": [labels[h] for h in homes],
                 "unread_homes": [labels[h] for h in homes if h not in self.snapshots.data],
-                "workers": cards, "holds": held, "usage": usage, "errors": errors}
+                "workers": cards, "holds": held, "usage": usage, "machine": machine, "errors": errors}
 
 
 def make_handler(dashboard, hosts):

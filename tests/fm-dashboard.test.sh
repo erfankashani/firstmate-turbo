@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Behavior tests for the local web dashboard (bin/fm-dashboard.sh and .py):
 # launcher lifecycle, request guards, worker and captain-hold collection across
-# homes, and usage attribution and pricing from fixture session logs.
+# homes, usage attribution and pricing from fixture session logs, and the
+# machine readout.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -244,6 +245,49 @@ PY
   pass "dashboard: one unknown read keeps the last known state"
 }
 
+# The host's own readout must be sane on whichever OS runs this; the strained
+# verdicts come from fixed /proc files, so they hold on every host.
+test_machine_readout() {
+  local json='' i
+  for i in $(seq 40); do
+    json=$(state_json) || json=''
+    printf '%s' "$json" | jq -e '.machine != null' >/dev/null 2>&1 && break
+    sleep 0.5
+  done
+  check "$json" '.machine | .cpu >= 0 and .cpu <= 100 and .cores >= 1 and (.load | length) == 3
+    and .mem_total > 0 and .mem_used > 0 and .mem_used <= .mem_total and .swap_used >= 0
+    and (.strained | type) == "array"' "this host's CPU, load, memory and swap"
+  assert_contains "$(curl -fsS --noproxy '*' "$URL/")" 'id="machine"' "the page has the machine panel"
+  mkdir -p "$TMP_ROOT/proc"
+  FM_DASHBOARD_PROC="$TMP_ROOT/proc" python3 - "$ROOT/bin/fm-dashboard.py" "$TMP_ROOT/proc" <<'PY' || fail "machine verdicts"
+import importlib.util, os, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("dash", sys.argv[1])
+dash = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dash)
+proc = sys.argv[2]
+def write(name, text):
+    with open(os.path.join(proc, name), "w") as f:
+        f.write(text)
+gib = 1 << 20  # meminfo counts kB
+cores = os.cpu_count()
+machine = dash.Machine()
+write("stat", "cpu  100 0 0 900 0 0 0 0 0 0\ncpu0 1 1 1 1\n")
+write("meminfo", "MemTotal: %d kB\nMemAvailable: %d kB\nSwapTotal: %d kB\nSwapFree: %d kB\n" % (16 * gib, 8 * gib, 2 * gib, 2 * gib))
+write("loadavg", "%.2f 1.00 1.00 1/100 1\n" % (cores / 2))
+calm = machine.collect()
+assert calm["cpu"] == 10.0 and calm["mem_used"] == 8 << 30 and calm["swap_used"] == 0, calm
+assert calm["strained"] == [], calm
+write("stat", "cpu  1000 0 0 1000 0 0 0 0 0 0\n")  # 900 of the next 1000 ticks busy
+write("meminfo", "MemTotal: %d kB\nMemAvailable: %d kB\nSwapTotal: %d kB\nSwapFree: %d kB\n" % (16 * gib, gib, 8 * gib, 2 * gib))
+write("loadavg", "%.2f 1.00 1.00 1/100 1\n" % (cores + 1))
+hot = machine.collect()
+assert hot["cpu"] == 90.0, hot
+assert hot["strained"] == ["CPU 90% busy", "load %.1f on %d cores" % (cores + 1, cores), "memory 93% used", "6.0 GB in swap"], hot
+PY
+  pass "dashboard: the machine readout is sane here and names each strain"
+}
+
 test_stop() {
   FM_HOME="$MAIN" "$DASH" stop >/dev/null || fail "stop failed"
   FM_HOME="$MAIN" "$DASH" status >/dev/null && fail "still running after stop"
@@ -256,4 +300,5 @@ test_workers_and_holds
 test_usage
 test_projects_are_named_by_repo
 test_transient_unknown_keeps_last_state
+test_machine_readout
 test_stop
