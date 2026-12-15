@@ -2,7 +2,7 @@
 # Behavior tests for the retro's deterministic half (bin/fm-retro.sh and
 # bin/fm-retro-digest.py): the digest and its flagged anomalies over fixture
 # records, the watermark that completed retros move, the tick gate (config,
-# quiet, quota, double-post guard) and the launchd install.
+# quiet, quota, double-post guard) and the move into config/schedules/retro.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -162,10 +162,11 @@ test_tick_gate() {
   fake_quota
   reset_tick
   out=$(tick --explain)
-  assert_equals "decision: skip - off: no config/retro" "$out" "no config means the feature is off"
+  assert_equals "decision: skip - off: no config/schedules/retro" "$out" "no config means the feature is off"
   assert_equals "" "$(tick)" "a skipping tick is silent"
 
-  printf '# retro\nquiet_minutes=60\nmax_used_percent=80\nweekly_day=Mon\n' > "$MAIN/config/retro"
+  mkdir -p "$MAIN/config/schedules"
+  printf '# retro\nquiet_minutes=60\nmax_used_percent=80\nweekly_day=Mon\n' > "$MAIN/config/schedules/retro"
   out=$(tick --explain --dry-run)
   assert_contains "$out" "decision: post (dry run, nothing posted) - quiet, five_hour 10%, seven_day 10%" "a quiet, low-usage home passes"
   assert_equals 0 "$(notes)" "a dry run posts nothing"
@@ -264,42 +265,27 @@ test_tick_posts_once() {
   assert_contains "$(tick --explain)" "skip - a daily retro is already posted or done" "a retro done today also stops it"
 
   reset_tick
-  printf 'weekly_day=%s\n' "$(LC_ALL=C date +%a)" >> "$MAIN/config/retro"
+  printf 'weekly_day=%s\n' "$(LC_ALL=C date +%a)" >> "$MAIN/config/schedules/retro"
   out=$(tick --explain)
   assert_contains "$out" "Also dispatch the weekly recap for $week" "the configured weekday adds the weekly recap"
   assert_contains "$(cat "$MAIN/state/retro.posted")" "weekly $week " "the weekly post is recorded"
 
   reset_tick
-  printf 'weekly_day=%s\n' "$(LC_ALL=C date -v+1d +%a 2>/dev/null || LC_ALL=C date -d tomorrow +%a)" >> "$MAIN/config/retro"
+  printf 'weekly_day=%s\n' "$(LC_ALL=C date -v+1d +%a 2>/dev/null || LC_ALL=C date -d tomorrow +%a)" >> "$MAIN/config/schedules/retro"
   assert_not_contains "$(tick --explain --dry-run)" "weekly recap" "another weekday posts the daily only"
   pass "retro: a passing tick posts one note, records it and never double-posts"
 }
 
-test_launchd() {
-  local dir=$TMP_ROOT/launchagents plist
-  [ "$(uname)" = Darwin ] || { pass "retro: launchd install skipped off macOS"; return 0; }
-  cat > "$TMP_ROOT/fakebin/launchctl" <<'STUB'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$LAUNCHCTL_LOG"
-STUB
-  chmod +x "$TMP_ROOT/fakebin/launchctl"
-  export LAUNCHCTL_LOG=$TMP_ROOT/launchctl.log FM_LAUNCHD_DIR=$dir
-  rm -f "$MAIN/config/retro"
-  PATH="$TMP_ROOT/fakebin:$PATH" bash "$RETRO" install-launchd >/dev/null 2>&1 && fail "install-launchd ran without config/retro"
+test_disabled_and_moved() {
+  local out
+  printf 'enabled=no\n' >> "$MAIN/config/schedules/retro"
+  out=$(bash "$RETRO" tick --explain) || fail "tick failed on a disabled retro"
+  assert_equals "decision: skip - off: enabled=no in config/schedules/retro" "$out" "enabled=no switches the retro off"
+  rm -f "$MAIN/config/schedules/retro"
   printf 'quiet_minutes=60\n' > "$MAIN/config/retro"
-  PATH="$TMP_ROOT/fakebin:$PATH" bash "$RETRO" install-launchd >/dev/null || fail "install-launchd failed"
-  plist=$(find "$dir" -name 'com.firstmate.retro.*.plist')
-  assert_present "$plist" "the plist is written"
-  assert_contains "$(cat "$plist")" "<string>$MAIN</string>" "the plist pins FM_HOME"
-  assert_contains "$(cat "$plist")" "<string>$ROOT/bin/fm-retro.sh</string>" "the plist runs this code root's tick"
-  assert_contains "$(cat "$plist")" "<integer>3600</integer>" "the tick is hourly"
-  assert_not_contains "$(cat "$plist")" "@" "no placeholder is left"
-  python3 -c 'import plistlib,sys; plistlib.load(open(sys.argv[1], "rb"))' "$plist" || fail "the plist is not valid"
-  assert_contains "$(cat "$LAUNCHCTL_LOG")" "bootstrap gui/$(id -u) $plist" "the job is loaded"
-  PATH="$TMP_ROOT/fakebin:$PATH" bash "$RETRO" uninstall-launchd >/dev/null || fail "uninstall failed"
-  assert_absent "$plist" "uninstall removes the plist"
-  assert_contains "$(cat "$LAUNCHCTL_LOG")" "bootout gui/$(id -u)/com.firstmate.retro." "uninstall unloads the job"
-  pass "retro: launchd install renders an hourly job for this home and uninstall removes it"
+  assert_contains "$(bash "$RETRO" tick --explain)" "skip - off: no config/schedules/retro" "the legacy config/retro no longer turns it on"
+  bash "$RETRO" install-launchd >/dev/null 2>&1 && fail "the retro still installs its own launchd job"
+  pass "retro: enabled=no stops the tick, and the settings now live in config/schedules/retro"
 }
 
 write_fixture
@@ -308,4 +294,4 @@ test_since_forms_and_watermark
 test_tick_gate
 test_tick_lane_liveness
 test_tick_posts_once
-test_launchd
+test_disabled_and_moved

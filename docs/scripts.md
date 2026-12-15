@@ -38,7 +38,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-brief.sh`            | Scaffold ship (explicit `--mode`, plus the project's registered `--forge` and `--pr`), scout, secondmate-charter, and Herdr-lab briefs, with Captain's intent and Firstmate spec subsections on ship/scout |
 | [`fm-dod-lib.sh`](../bin/fm-dod-lib.sh) | Own ship/scout worker role scope, ship definitions of done, the named-head reachability gate on ship `done:` acceptance, and the no-mistakes `--intent` contract |
 | `fm-progress.sh`         | Record a ship or scout worker's script steps (planned, running, done, failed, counts) for the live board |
-| `fm-dashboard.sh`        | Start, check, or stop the read-only local web dashboard (`fm-dashboard.py` and `fm-dashboard.html`) behind `/firstmate-dashboard`, including its machine CPU, load, memory, and swap readout and its Artifacts tab |
+| `fm-dashboard.sh`        | Start, check, or stop the read-only local web dashboard (`fm-dashboard.py` and `fm-dashboard.html`) behind `/firstmate-dashboard`, including its machine CPU, load, memory, and swap readout, its Artifacts tab, and its read-only Schedules tab |
 | `fm-brief-heading-lib.sh` | Single owner of reading a brief's sections, shared by the `--intent` contract, spawn and promotion validation, and `fm-dispatch-resolve.sh` |
 | `fm-herdr-lab.sh`        | Provision and guardedly operate an isolated, never-default Herdr lab session         |
 | `fm-herdr-lab-viewer.py` | The pty engine behind `fm-herdr-lab.sh viewer`: one real foreground Herdr client on a non-zero window grid |
@@ -67,7 +67,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-turnend-guard.sh`    | Shared primary turn-end guard predicate so no turn ends blind (docs/turnend-guard.md) |
 | `fm-turnend-guard-grok.sh` | Grok Stop-hook adapter for the primary turn-end guard                              |
 | `fm-progress-sweep.sh`   | Read-only predicate naming this home's backlog items that are idle with no typed reason, for the heartbeat's `progress-orphan` wakes in a home with `config/progress-sweep` |
-| `fm-retro.sh`            | The retro's deterministic half: the hourly gate (`tick`) and its launchd job, the digest of the fleet's own records since the last completed retro (`fm-retro-digest.py`, reusing the dashboard's session-log reader) and the record of completed retros |
+| `fm-schedule.sh`         | The shared scheduler: the hourly `tick` that runs every due job from `config/schedules/` and records its last run, `list`, and the launchd timer install (`fm-schedule.py` owns the behavior and is shared with the dashboard's Schedules tab) |
+| `fm-retro.sh`            | The retro's deterministic half: the gate (`tick`, run by `fm-schedule.sh`), the digest of the fleet's own records since the last completed retro (`fm-retro-digest.py`, reusing the dashboard's session-log reader) and the record of completed retros |
 | `fm-kimi-turnend-hook.sh` | Surgically install or remove Kimi's guarded global crew turn-end hook                |
 | `fm-arm-pretool-check.sh` | Stable PreToolUse transport for the watcher-arm command policy (docs/arm-pretool-check.md) |
 | `fm-arm-command-policy.mjs` | Semantic owner of the watcher-arm PreToolUse policy (docs/arm-pretool-check.md)   |

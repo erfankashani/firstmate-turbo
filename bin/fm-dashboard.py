@@ -8,6 +8,10 @@ and never calls a model.
 The machine readout (CPU, load, memory, swap) comes from /proc on Linux and
 from ps, sysctl and vm_stat on macOS, read on the same background refresh.
 
+Schedules are each home's config/schedules/ files and the last-run records of
+bin/fm-schedule.sh (docs/configuration.md "Schedules"), read through that script's own
+parser, with whether the shared timer is loaded and the captain holds set to wake later.
+
 Artifacts are the .md and .html files under each home's data/artifacts/, plus task
 reports and boards (data/<id>/report.md, data/<id>/*.html). A header block at the
 top of a file (docs/configuration.md "Artifact header") sets title, date, project,
@@ -23,6 +27,7 @@ import concurrent.futures
 import functools
 import glob
 import http.server
+import importlib.util
 import json
 import os
 import re
@@ -36,6 +41,10 @@ from datetime import datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 BIN = os.path.join(ROOT, "bin")
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location("fm_schedule", os.path.join(BIN, "fm-schedule.py"))
+schedule = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(schedule)
 USER_HOME = os.path.expanduser("~")
 SNAPSHOT_TTL, USAGE_TTL, MACHINE_TTL = 60, 5, 5
 WEEK = 7 * 86400
@@ -667,6 +676,22 @@ def artifacts(homes, labels):
     return sorted(out, key=lambda a: (a["date"], a["mtime"]), reverse=True)
 
 
+# ---------------------------------------------------------------- schedules
+
+def schedules(homes, labels, snapshots):
+    """Schedule records, each home's timer status (only for a home that has schedules) and dated holds."""
+    rows, timers, wakes = [], [], []
+    for home in homes:
+        found = schedule.load(home)
+        for r in found:
+            scope = r.get("scope") or ""
+            rows.append(dict(r, home=labels[home], run=None, project=scope[8:] if scope.startswith("project:") else "firstmate"))
+        if found:
+            timers.append({"home": labels[home], "status": schedule.timer_status(home)})
+        wakes += [h for h in holds(home, labels[home], snapshots.data.get(home)) if h["bucket"] == "dated"]
+    return {"schedules": rows, "timers": timers, "wakes": sorted(wakes, key=lambda h: h["until"] or "")}
+
+
 # ---------------------------------------------------------------- server
 
 class Dashboard:
@@ -701,6 +726,10 @@ class Dashboard:
         homes, _ = self.homes.all()
         return artifacts(homes, home_labels(homes))
 
+    def schedules(self):
+        homes, _ = self.homes.all()
+        return schedules(homes, home_labels(homes), self.snapshots)
+
     def artifact(self, ident):
         """The indexed artifact with this id, or None: nothing else is ever read."""
         return next((a for a in self.artifacts() if a["id"] == ident), None)
@@ -721,6 +750,8 @@ def make_handler(dashboard, hosts):
             if path == "/api/artifacts":
                 return self.reply(200, "application/json", json.dumps(
                     [{k: v for k, v in a.items() if k != "path"} for a in dashboard.artifacts()]))
+            if path == "/api/schedules":
+                return self.reply(200, "application/json", json.dumps(dashboard.schedules()))
             if path in ("/api/artifact", "/artifact/raw"):
                 found = dashboard.artifact(ident)
                 if not found:

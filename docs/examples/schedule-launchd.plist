@@ -7,7 +7,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>@CODE_ROOT@/bin/fm-retro.sh</string>
+    <string>@CODE_ROOT@/bin/fm-schedule.sh</string>
     <string>tick</string>
   </array>
   <key>EnvironmentVariables</key>
@@ -22,8 +22,8 @@
   <key>RunAtLoad</key>
   <false/>
   <key>StandardOutPath</key>
-  <string>@FM_HOME@/state/retro.log</string>
+  <string>@FM_HOME@/state/schedule.log</string>
   <key>StandardErrorPath</key>
-  <string>@FM_HOME@/state/retro.log</string>
+  <string>@FM_HOME@/state/schedule.log</string>
 </dict>
 </plist>

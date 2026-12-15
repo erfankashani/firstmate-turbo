@@ -78,6 +78,8 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-off
 
 .item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;background:var(--card);border:1px solid var(--line);border-left:3px solid var(--wait);border-radius:8px;padding:12px 16px;margin-bottom:8px}
 .item.later{border-left-color:var(--track);background:none}
+.item.on{border-left-color:var(--ok)}
+.item.bad{border-left-color:var(--bad)}
 .item .side-info{text-align:right;font-size:12px;color:var(--mute);white-space:nowrap}
 .item .why,.item .title{grid-column:1;overflow-wrap:anywhere}
 .item .side-info{grid-column:2;grid-row:1 / span 3}
@@ -150,6 +152,7 @@ tfoot td{font-weight:600;border-bottom:0;border-top:2px solid var(--line)}
     <button class="nav" data-view="waiting">Waiting on you <span class="n hot" id="n-waiting"></span></button>
     <button class="nav" data-view="usage">Usage <span class="n" id="n-usage"></span></button>
     <button class="nav" data-view="artifacts">Artifacts <span class="n" id="n-artifacts"></span></button>
+    <button class="nav" data-view="schedules">Schedules <span class="n" id="n-schedules"></span></button>
     <section class="machine" id="machine" aria-label="Machine" aria-live="polite"></section>
     <footer>Read-only<br>Refreshes itself<br><span id="updated"></span></footer>
   </div></nav>
@@ -162,7 +165,7 @@ tfoot td{font-weight:600;border-bottom:0;border-top:2px solid var(--line)}
 </div>
 
 <script>
-let D = null, A = null, B = null, lost = false, drawn = '';
+let D = null, A = null, B = null, S = null, lost = false, drawn = '';
 const $ = id => document.getElementById(id);
 // Every record value reaches the page as a text node or an attribute, never as markup.
 function el(tag, attrs, ...kids) {
@@ -437,6 +440,38 @@ function machine(m) {
     m.strained.length > 0 && el('div', {class: 'warn'}, `${m.strained.join(', ')}. Consider pausing workers or running fewer at once.`)].filter(Boolean);
 }
 
+// Schedules: read-only; changes are made by asking the first mate.
+const when = t => t == null ? '' : clock(t);
+const RAN = {run: 'ran', skip: 'skipped', error: 'failed'};
+function scheduleRow(r) {
+  const meta = el('div', {class: 'why meta'}, `${r.project} · ${r.cadence || 'no cadence'} · ${r.home} home`);
+  if (r.error) return el('article', {class: 'item bad'}, el('div', {class: 'title'}, el('strong', null, r.name)),
+    el('div', {class: 'why'}, `Cannot read this schedule: ${r.error}`), meta,
+    el('div', {class: 'side-info'}, el('span', {class: 'pill', style: '--tone:var(--bad)'}, 'Error')));
+  const l = r.last;
+  return el('article', {class: 'item' + (r.enabled ? ' on' : ' later')},
+    el('div', {class: 'title'}, el('strong', null, r.name)),
+    el('div', {class: 'why'}, r.summary || 'No summary'), meta,
+    el('div', {class: 'why meta'}, l ? `Last run ${when(l.at)} - ${RAN[l.decision] || l.decision}${l.reason ? ': ' + l.reason : ''}` : 'Never run'),
+    el('div', {class: 'side-info'},
+      el('div', null, el('span', {class: 'pill', style: `--tone:var(--${r.enabled ? 'ok' : 'dim'})`}, r.enabled ? 'On' : 'Off')),
+      r.enabled && el('div', null, r.due ? 'Due at the next tick' : `Next about ${when(r.next)}`)));
+}
+function schedules() {
+  if (!S) return ['', [el('p', {class: 'mute'}, 'Reading schedules…')]];
+  const rank = r => r.error ? 0 : r.enabled ? 1 : 2;  // a broken file first, switched-off jobs last
+  const rows = S.schedules.filter(inRepo).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)), wakes = S.wakes.filter(inRepo);
+  const down = S.timers.filter(t => t.status !== 'running' && t.status !== 'unsupported');
+  return [`${rows.length} scheduled`, [
+    down.length && el('div', {class: 'alert'}, `The shared timer is ${down.map(t => `${t.status} (${t.home} home)`).join(', ')}, so no scheduled job runs. Ask the first mate to install it.`),
+    el('p', {class: 'meta', style: 'margin:4px 0 12px'}, 'This page only shows scheduled work. To pause, enable, disable or change one, ask the first mate, for example "pause the retro".'),
+    rows.length ? rows.map(scheduleRow) : el('p', {class: 'mute'}, S.schedules.length ? 'No schedule for this scope.' : 'Nothing is scheduled. Ask the first mate to set up a schedule.'),
+    el('div', {class: 'group'}, 'Wakes later'),
+    wakes.length ? wakes.map(h => el('article', {class: 'item later'}, el('div', {class: 'title'}, el('strong', null, h.title)),
+      el('div', {class: 'why meta'}, `${h.id} · ${h.project} · ${h.home} home`),
+      el('div', {class: 'side-info'}, `wakes ${h.until}`))) : el('p', {class: 'mute'}, 'No captain decision is set to wake later.')].flat(2)];
+}
+
 function render() {
   document.querySelectorAll('.nav').forEach(b => b.dataset.view === state.view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   $('updated').textContent = D ? (lost ? 'Server not answering. ' : '') + `Data from ${clock(D.now)}` : lost ? 'Server not answering' : '';
@@ -444,26 +479,27 @@ function render() {
   $('machine').className = 'machine' + (D.machine && D.machine.strained.length ? ' strained' : '');
   $('machine').replaceChildren(...machine(D.machine));
   // Redraw only when something visible changed, so focus, hover and selection survive polling.
-  const next = JSON.stringify([state, lost, Math.floor(D.now / 60), {...D, now: 0, snapshot_at: !!D.snapshot_at}, state.view === 'artifacts' && (state.artifact ? B : A)]);
+  const next = JSON.stringify([state, lost, Math.floor(D.now / 60), {...D, now: 0, snapshot_at: !!D.snapshot_at}, state.view === 'artifacts' && (state.artifact ? B : A), state.view === 'schedules' && S]);
   if (next === drawn) return;
   drawn = next;
   const focused = document.activeElement && document.activeElement.dataset.k;
   const usageRows = D.usage ? D.usage[state.win].rows : [];
-  const projects = [...new Set([...D.workers, ...D.holds, ...usageRows, ...(state.view === 'artifacts' && !state.artifact && A || [])].map(x => x.project).filter(Boolean).concat(state.repo === 'All' ? [] : [state.repo]))].sort();
+  const projects = [...new Set([...D.workers, ...D.holds, ...usageRows, ...(state.view === 'artifacts' && !state.artifact && A || []), ...(state.view === 'schedules' && S ? S.schedules : [])].map(x => x.project).filter(Boolean).concat(state.repo === 'All' ? [] : [state.repo]))].sort();
   $('chips').hidden = state.view === 'artifacts' && !!state.artifact;
   $('chips').replaceChildren(...['All', ...projects].map(p => {
-    const b = el('button', {type: 'button', class: 'chip', 'aria-pressed': String(state.repo === p), 'data-k': 'repo' + p}, p === 'All' ? 'All repos' : p);
+    const b = el('button', {type: 'button', class: 'chip', 'aria-pressed': String(state.repo === p), 'data-k': 'repo' + p}, p === 'All' ? (state.view === 'schedules' ? 'All scopes' : 'All repos') : p);
     b.onclick = () => { state.repo = p; render(); };
     return b;
   }));
   const alerts = lost ? ['The dashboard server is not answering. Showing the last data received.'] : D.errors;
   $('alerts').replaceChildren(...alerts.map(text => el('div', {class: 'alert'}, text)));
-  const [sub, body] = {workers, waiting, usage, artifacts}[state.view]();
-  $('head').replaceChildren(el('h2', null, {workers: 'Workers', waiting: 'Waiting on you', usage: 'Usage', artifacts: 'Artifacts'}[state.view]), el('span', {class: 'mute'}, sub));
+  const [sub, body] = {workers, waiting, usage, artifacts, schedules}[state.view]();
+  $('head').replaceChildren(el('h2', null, {workers: 'Workers', waiting: 'Waiting on you', usage: 'Usage', artifacts: 'Artifacts', schedules: 'Schedules'}[state.view]), el('span', {class: 'mute'}, sub));
   $('view').replaceChildren(...body.filter(Boolean));
   $('n-workers').textContent = D.workers.length;
   $('n-waiting').textContent = D.unread_homes.length ? '' : D.holds.filter(needsNow).length;
   $('n-artifacts').textContent = A ? A.length : '';
+  $('n-schedules').textContent = S ? S.schedules.length || '' : '';
   $('n-usage').textContent = D.usage && D.usage.session.since != null ? usd(sum(D.usage.session.rows, 'usd')) : '';
   if (focused) { const again = [...document.querySelectorAll('[data-k]')].find(n => n.dataset.k === focused); again && again.focus({preventScroll: true}); }
 }
@@ -480,6 +516,10 @@ async function poll() {
     if (state.view === 'artifacts') {
       const list = await fetch('api/artifacts', {signal: AbortSignal.timeout(20000)});
       if (list.ok) A = await list.json();
+    }
+    if (state.view === 'schedules') {
+      const list = await fetch('api/schedules', {signal: AbortSignal.timeout(20000)});
+      if (list.ok) S = await list.json();
     }
     lost = false;
   } catch (e) { lost = true; }
@@ -498,9 +538,10 @@ async function openArtifact() {
 }
 function fromHash() {
   const [view, id] = location.hash.slice(1).split('/');
-  state.view = ['workers', 'waiting', 'usage', 'artifacts'].includes(view) ? view : 'workers';
+  state.view = ['workers', 'waiting', 'usage', 'artifacts', 'schedules'].includes(view) ? view : 'workers';
   state.artifact = state.view === 'artifacts' && id ? decodeURIComponent(id) : null;
   render();
+  if (state.view === 'schedules') poll();
   if (state.view === 'artifacts') { poll(); openArtifact(); }
 }
 document.querySelectorAll('.nav').forEach(b => b.onclick = () => { location.hash = b.dataset.view; });

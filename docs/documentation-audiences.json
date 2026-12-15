@@ -406,11 +406,11 @@
       "audience": "operator-example"
     },
     {
-      "path": "docs/examples/retro",
+      "path": "docs/examples/schedule-retro",
       "audience": "operator-example"
     },
     {
-      "path": "docs/examples/retro-launchd.plist",
+      "path": "docs/examples/schedule-launchd.plist",
       "audience": "operator-example"
     },
     {

@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [lean Claude launches](#lean-claude-launches-configclaude-lean), [warm window](#warm-window-configwarm-window), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [short memory](#short-memory-configshort-memory), [compaction rules](#compaction-rules-configcompact-rules-configworker-compact-rules), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), [dashboard homes](#dashboard-homes-configdashboard-homes), [artifact header](#artifact-header-dataartifacts), [retro](#retro-configretro), and [scripted checks](#scripted-checks-configscripted-checks) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [short memory](#short-memory-configshort-memory), [compaction rules](#compaction-rules-configcompact-rules-configworker-compact-rules), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), [dashboard homes](#dashboard-homes-configdashboard-homes), [artifact header](#artifact-header-dataartifacts), [retro](#retro-configschedulesretro), and [scripted checks](#scripted-checks-configscripted-checks) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -190,13 +190,37 @@ Keys, all optional:
 Missing keys are inferred: the title from the first Markdown H1 or the HTML `<title>` (else the file name), the date from the file's mtime, and the project from the backlog `repo` of the task whose directory holds the file (else `general`).
 Task reports get the tag `scout`, task boards the tag `board`, and other files no tag.
 
-## Retro (config/retro)
+## Schedules (config/schedules)
+
+Scheduled work is one file per job in the local, gitignored `config/schedules/<name>` directory; an absent directory means nothing is scheduled.
+The same file is what the dashboard's Schedules tab shows and what the shared runner executes, so the list cannot drift from what runs.
+One `key=value` per line, `#` starting a comment line, the last value of a key wins; the file name is the job name (lowercase letters, digits, dot, dash, underscore):
+
+- `summary`: one line shown on the tab.
+- `scope`: `firstmate` (the default) or `project:<name>` for a project in `data/projects.md`.
+- `cadence` (required): `hourly`, `daily`, or `weekly:<Mon..Sun>`.
+- `enabled`: `yes` (the default) or `no`.
+- `run` (required): the command the runner executes with `bash -c`, working directory and `FM_HOME` set to the home, `bin/` first on `PATH`.
+- Any other key is the job's own setting, read by the job itself.
+
+`bin/fm-schedule.sh tick` is the one hourly timer per home.
+It runs every enabled job that is due and records the last attempt in `state/schedules/<name>.last` (time, `run`, `skip` or `error`, and a one-line reason); a failing job never stops the others, and a job that runs longer than 15 minutes is recorded as an error.
+A `daily` or `weekly` job counts as done once it has a `run` for the current period (since local midnight, or since the most recent configured weekday), so a skipped or failed attempt is retried at the next tick and a missed week is caught up; an `hourly` job runs at most once per 50 minutes.
+A job decides for itself whether to do its work: exit 0 is a `run`, a nonzero exit is an `error` with the last output line as the reason, and an output line `decision: skip - <reason>` is a `skip` with that reason (a `decision: <word> - <reason>` line otherwise supplies the reason of a `run`).
+A job with its own extra due rule is therefore a handler that prints that skip line.
+`tick --dry-run` lists what is due without running or recording anything, and `list` prints the timer status and every job with its last and next run.
+`install-launchd` renders [`docs/examples/schedule-launchd.plist`](examples/schedule-launchd.plist) for this home into `~/Library/LaunchAgents` and loads it, capturing the current `PATH`; `uninstall-launchd` removes it.
+Nothing installs the timer on its own, and a new schedule needs a new file, never a new launchd job.
+The Schedules tab is read-only: it lists each job with its last run and an approximate next run, flags a malformed file as an error row, shows a banner when the timer is not installed or not loaded, and lists captain holds deferred to a future date under "Wakes later".
+Changes are made by asking firstmate to edit the file.
+
+## Retro (config/schedules/retro)
 
 The retro is a scheduled scout that reviews what the fleet did since the last retro and reports patterns in the ways of working.
 `.agents/skills/retro/SKILL.md` owns how firstmate dispatches it and how the scout works; its reports are artifacts under `data/artifacts/retro/` (see [Artifact header](#artifact-header-dataartifacts)).
-The optional local, gitignored `config/retro` file turns it on, and an absent file means the retro is off.
-Copy [`docs/examples/retro`](examples/retro) to start.
-One `key=value` per line, `#` starting a comment line:
+It is the first [scheduled job](#schedules-configschedules): copy [`docs/examples/schedule-retro`](examples/schedule-retro) to `config/schedules/retro` to turn it on, and an absent file means the retro is off.
+This replaces the earlier `config/retro` file and its own launchd job: move its three keys into the schedule file, which is no longer read from `config/retro`.
+The file's `run` line is `fm-retro.sh tick --explain` with `cadence=daily`, and its job-specific keys are:
 
 - `quiet_minutes` (default 60): no worker agent of this home is working right now, and there has been no main-session chat activity for this long.
   A lane counts as busy only when `bin/fm-crew-state.sh` reports its agent working, so an exited or idle agent and a lane held on the captain or finished never block the retro.
@@ -206,11 +230,8 @@ One `key=value` per line, `#` starting a comment line:
   Usage is read through `bin/fm-usage-warner.sh read`, the single quota-axi reader; an unreadable quota means do not run.
 - `weekly_day` (default `Mon`): the weekday on which the tick also asks for the weekly recap.
 
-`bin/fm-retro.sh tick` applies those gates and, when they hold, posts one inbox note naming the retro skill; it is silent otherwise.
-`--explain` prints the decision and its reason, and `--dry-run` decides without posting.
+`bin/fm-retro.sh tick` applies those gates and, when they hold, posts one inbox note naming the retro skill; it is silent unless `--explain` asks for the decision and its reason, and `--dry-run` decides without posting.
 It records what it posted in `state/retro.posted`, so a period is never posted twice, and `bin/fm-retro.sh complete` records finished retros in `state/retro.done`; the last completed daily is the watermark where the next digest window starts, so a missed day is covered by the next retro.
-`bin/fm-retro.sh install-launchd` installs an hourly macOS launchd job for this home from [`docs/examples/retro-launchd.plist`](examples/retro-launchd.plist), and `uninstall-launchd` removes it.
-Nothing installs the job on its own.
 
 ## Calm preference (config/calm)
 
