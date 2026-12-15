@@ -43,6 +43,28 @@ fm_short_memory_log() {  # <text>
   printf '%s\t%s\n' "$(date +%s)" "$1" >> "$STATE/.short-memory.log" 2>/dev/null || true
 }
 
+# fm_short_memory_last_real_message <transcript>: print the epoch of the last
+# real message, empty when none. Real = a captain-typed user entry (not a tool
+# result, meta, hook feedback, task notification or operational-input line) or
+# the end of the assistant reply to it; automated wake turns do not count.
+# shellcheck disable=SC2016 # jq program
+fm_short_memory_last_real_message() {
+  [ -r "${1:-}" ] || return 0
+  jq -Rn -r '
+    def ts: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+    def text: (.message.content | if type == "string" then . elif type == "array" then map(.text? | strings) | join(" ") else "" end);
+    def result: (.message.content | type) == "array" and any(.message.content[]; .type == "tool_result");
+    def real: (.origin.kind // "human") == "human" and .isMeta != true
+      and (text | test("^\\s*(: Firstmate operational input|<task-notification|Stop hook feedback)") | not);
+    reduce (inputs | fromjson? | select(.timestamp != null and (.type == "user" or .type == "assistant"))) as $e
+      ({last: null, open: false};
+       if $e.type == "assistant" then (if .open then .last = ($e.timestamp | ts) else . end)
+       elif ($e | result) or $e.isMeta == true then .
+       elif ($e | real) then {last: ($e.timestamp | ts), open: true}
+       else .open = false end)
+    | .last // empty' "$1" || true
+}
+
 # --- the captain's conversation (bin/fm-host-mirror.sh owns the mirror) ------
 
 fm_short_memory_mirror_has() {  # <jq filter over one entry> [jq args...]

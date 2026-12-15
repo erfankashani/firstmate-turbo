@@ -223,7 +223,7 @@ It is the first [scheduled job](#schedules-configschedules): copy [`docs/example
 This replaces the earlier `config/retro` file and its own launchd job: move its three keys into the schedule file, which is no longer read from `config/retro`.
 The file's `run` line is `fm-retro.sh tick --explain` with `cadence=daily`, and its job-specific keys are:
 
-- `quiet_minutes` (default 15, `0` disables): no main-session chat activity for this long.
+- `quiet_minutes` (default 15, `0` disables): no real message in main's session for this long, by the same definition as [short memory](#short-memory-configshort-memory); headless supervision sessions do not count.
   Workers never gate the retro, live or idle: the digest reviews only tasks that settled (done, failed, ready, cancelled, or finished in the backlog) since the last completed retro, and a task still being worked on is picked up by the first retro after it settles.
   Chat activity is read from the home's Claude session log, so it is detected on Claude Code only.
 - `max_used_percent` (default 80): the retro runs only while both the Claude `five_hour` and `seven_day` windows are at or under this percent used.
@@ -2027,7 +2027,7 @@ The flag is inherited by secondmate homes.
 | --- | --- | --- |
 | `rules` | `on` | `off` delivers every notification to main as before. |
 | `fresh` | `on` | `off` never clears the main session. |
-| `idle-seconds` | `2700` | How long main must sit idle before a fresh session. |
+| `idle-seconds` | `2700` | How long main must sit idle (no real message) before a fresh session. |
 | `min-context-tokens` | `100000` | A smaller conversation is kept. |
 
 ### Script rules
@@ -2054,7 +2054,9 @@ The new session's start digest carries a HANDOFF section with that note, the lat
 The script's header owns usage and the refusals.
 `bin/fm-short-memory.sh reset-now` runs the same steps at once, for measurements.
 
-The idle clock starts at the newest park, and no park runs while nothing is under way, so an idle home with an empty fleet is not cleared automatically.
+The idle clock runs from the last real message in main's own transcript: the latest captain-typed message or the end of main's reply to it.
+Tool results, hook feedback, task notifications, operational-input lines, and automated wake turns do not count, and a park that began earlier does not shorten it.
+No park runs while nothing is under way, so an idle home with an empty fleet is not cleared automatically.
 A fresh session replaces [warm-cache compaction](#warm-cache-compaction-configwarm-compact) of the primary while `fresh` is on.
 
 ## Compaction rules (config/compact-rules, config/worker-compact-rules)

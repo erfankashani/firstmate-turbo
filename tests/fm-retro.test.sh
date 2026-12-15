@@ -191,6 +191,10 @@ test_tick_gate() {
   touch -t 202001010000 "$SESSION"
   assert_contains "$(tick --explain --dry-run)" "decision: post" "old chat activity is quiet"
 
+  printf '{"type":"user","entrypoint":"sdk-cli","timestamp":"2026-01-01T00:00:00Z"}\n' > "$(dirname "$SESSION")/headless.jsonl"
+  assert_contains "$(tick --explain --dry-run)" "decision: post" "a newer headless session log does not make main busy"
+  rm -f "$(dirname "$SESSION")/headless.jsonl"
+
   printf 'window=fm:fm-m\nkind=secondmate\n' > "$MAIN/state/w.meta"
   assert_contains "$(tick --explain --dry-run)" "decision: post" "a persistent secondmate does not count"
   pass "retro: the tick gate skips on off, chat activity, usage over either window and unreadable quota"

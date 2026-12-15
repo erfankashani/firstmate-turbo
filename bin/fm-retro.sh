@@ -19,8 +19,9 @@
 #          state/retro.posted so it never posts twice for a period. Gates, in
 #          order: config/schedules/retro exists and is not enabled=no (absent = off); no
 #          retro posted or done for today; no main-session chat activity for
-#          quiet_minutes (default 15, 0 disables; read from the Claude session log
-#          of this home, the one harness whose activity this can see); both Claude
+#          quiet_minutes (default 15, 0 disables; measured from the last real message
+#          in main's Claude session log, skipping headless sdk-cli logs - the
+#          one harness whose activity this can see); both Claude
 #          usage windows five_hour and seven_day at or under max_used_percent, read
 #          through `fm-usage-warner.sh read` (the one quota-axi reader), where an
 #          unreadable quota means do not run. Workers never gate the retro, live
@@ -55,6 +56,8 @@ PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
 CONFIG=${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/schedules/retro
 DONE_LOG=$STATE/retro.done
 POSTED_LOG=$STATE/retro.posted
+# shellcheck source=bin/fm-short-memory-lib.sh
+. "$SCRIPT_DIR/fm-short-memory-lib.sh"
 
 # Epoch of the last completed daily retro, or empty.
 watermark() { awk '$1 == "daily" { at = $3 } END { if (at) print at }' "$DONE_LOG" 2>/dev/null || true; }
@@ -68,14 +71,22 @@ config_value() {
 
 logged() { grep -qs "^$1 $2 " "$POSTED_LOG" "$DONE_LOG"; }
 
-# Minutes since the newest Claude session log of this home, or empty when none.
+# Minutes since the last real message in main's Claude session log, or empty when
+# there is none. Main's log is the newest one not written by a headless (sdk-cli)
+# session; a log with no real message falls back to its own mtime.
 chat_idle_minutes() {
-  local dir newest
+  local dir f log='' at
   dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(cd "$FM_HOME" && pwd -P | sed 's/[^A-Za-z0-9]/-/g')
   # shellcheck disable=SC2012 # session logs are plain uuid names; newest by mtime
-  newest=$(ls -t "$dir"/*.jsonl 2>/dev/null | head -n 1)
-  [ -n "$newest" ] || return 0
-  echo $(( ($(date +%s) - $(stat -f %m "$newest" 2>/dev/null || stat -c %Y "$newest")) / 60 ))
+  for f in $(ls -t "$dir"/*.jsonl 2>/dev/null); do
+    [ -n "$log" ] || log=$f
+    [ "$(jq -r 'select(.entrypoint != null) | .entrypoint' "$f" 2>/dev/null | head -n 1)" != sdk-cli ] || continue
+    log=$f
+    break
+  done
+  [ -n "$log" ] || return 0
+  at=$(fm_short_memory_last_real_message "$log")
+  echo $(( ($(date +%s) - ${at:-$(stat -f %m "$log" 2>/dev/null || stat -c %Y "$log")}) / 60 ))
 }
 
 cmd_tick() {

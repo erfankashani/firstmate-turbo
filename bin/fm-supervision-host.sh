@@ -640,7 +640,7 @@ SHORT_MEMORY_LAST_TICK=-1
 SHORT_MEMORY_DONE=0
 
 short_memory_tick() {
-  local backend target transcript=${FM_WARM_COMPACT_TRANSCRIPT:-} tokens
+  local backend target transcript=${FM_WARM_COMPACT_TRANSCRIPT:-} tokens idle
   [ "$PRIMARY" = claude ] && [ "$SHORT_MEMORY_DONE" -eq 0 ] && [ -n "$transcript" ] || return 0
   fm_short_memory_config "$CONFIG" && [ "$FM_SHORT_MEMORY_FRESH" = on ] || return 0
   park_elapsed
@@ -656,10 +656,14 @@ short_memory_tick() {
   [ "$PARK_ELAPSED" -ge "$FM_SHORT_MEMORY_IDLE" ] && ! turn_crosses_boundary || return 0
   [ "$(cat "$STATE/.short-memory-done" 2>/dev/null)" != "$transcript" ] || return 0
   fm_afk_contract_away_present "$STATE" && return 0
+  # Idle is time since the captain's last real message, not since the park began.
+  idle=$(fm_short_memory_last_real_message "$transcript")
+  idle=$(( $(date +%s) - ${idle:-$(( $(date +%s) - PARK_ELAPSED ))} ))
+  [ "$idle" -ge "$FM_SHORT_MEMORY_IDLE" ] || return 0
   tokens=$(fm_warm_compact_context_tokens "$transcript")
   [ -n "$tokens" ] && [ "$tokens" -ge "$FM_SHORT_MEMORY_MIN" ] || return 0
   SHORT_MEMORY_DONE=1
-  log_line "short-memory	reset	tokens=$tokens idle=$PARK_ELAPSED"
+  log_line "short-memory	reset	tokens=$tokens idle=$idle"
   set -m
   FM_HOME="$FM_HOME" nohup "$SCRIPT_DIR/fm-short-memory.sh" reset >/dev/null 2>&1 </dev/null &
   disown "$!" 2>/dev/null || true
