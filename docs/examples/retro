@@ -1,0 +1,11 @@
+# Local firstmate retro gate: copy to config/retro to turn the retro on.
+# Absent file = the retro is off. Every key is optional.
+
+# No worker active and no main-session chat for this many minutes.
+quiet_minutes=60
+
+# Run only while both Claude windows (five_hour, seven_day) are at or under this percent used.
+max_used_percent=80
+
+# Weekday (Mon..Sun) that also posts the weekly recap.
+weekly_day=Mon

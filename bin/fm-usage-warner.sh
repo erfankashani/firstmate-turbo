@@ -3,6 +3,7 @@
 #
 # Usage:
 #   fm-usage-warner.sh [check]
+#   fm-usage-warner.sh read
 #   fm-usage-warner.sh arm
 #   fm-usage-warner.sh disarm
 #   fm-usage-warner.sh --help
@@ -15,6 +16,10 @@
 # owns the behaviour reference and its rationale; docs/configuration.md
 # ("Local Claude usage warner") owns the config/usage-warner threshold
 # schema. This header owns the mechanics below.
+#
+# `read` prints that same read - "<window-id>\t<percentUsed>" per window, or one
+# plain-text reason with exit 1 - for another script that needs the figure
+# without this script's thresholds (bin/fm-retro.sh tick), so no second reader exists.
 #
 # `check` is the one read with two callers - the watcher, on its normal
 # FM_CHECK_INTERVAL cadence once armed, and a human or another script running
@@ -99,6 +104,8 @@ Usage:
   fm-usage-warner.sh [check]   read Claude usage once and warn only on a new
                                 threshold crossing (silent when unconfigured,
                                 unchanged, or nothing crossed)
+  fm-usage-warner.sh read      print "<window-id><TAB><percentUsed>" per window,
+                                or a one-line reason and exit 1 when unreadable
   fm-usage-warner.sh arm       write and register state/usage-warner.check.sh
   fm-usage-warner.sh disarm    remove the check shim, its trust binding, and
                                 the de-dupe record
@@ -517,6 +524,7 @@ action_disarm() {
 
 case "${1:-check}" in
   check) action_check ;;
+  read) usage_warner_read ;;
   arm) action_arm ;;
   disarm) action_disarm ;;
   -h|--help) usage ;;

@@ -406,6 +406,14 @@
       "audience": "operator-example"
     },
     {
+      "path": "docs/examples/retro",
+      "audience": "operator-example"
+    },
+    {
+      "path": "docs/examples/retro-launchd.plist",
+      "audience": "operator-example"
+    },
+    {
       "path": "docs/examples/watched-tools.json",
       "audience": "operator-example"
     },

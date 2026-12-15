@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Behavior tests for the retro's deterministic half (bin/fm-retro.sh and
 # bin/fm-retro-digest.py): the digest and its flagged anomalies over fixture
-# records, and the watermark that completed retros move.
+# records, the watermark that completed retros move, the tick gate (config,
+# quiet, quota, double-post guard) and the launchd install.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -18,6 +19,7 @@ unset CLAUDE_CONFIG_DIR PI_CODING_AGENT_DIR NM_HOME FM_STATE_OVERRIDE FM_DATA_OV
 mkdir -p "$HOME" "$TMP_ROOT/firstmate/data/token-usage-study" "$TMP_ROOT/firstmate/state" "$TMP_ROOT/firstmate/config"
 MAIN=$(cd "$TMP_ROOT/firstmate" && pwd -P)
 export FM_HOME=$MAIN
+SESSION=$HOME/.claude/projects/$(printf '%s' "$MAIN" | sed 's/[^A-Za-z0-9]/-/g')/session.jsonl
 
 write_fixture() {
   cat > "$MAIN/data/backlog.md" <<'MD'
@@ -133,6 +135,126 @@ test_since_forms_and_watermark() {
   pass "retro: time forms, the watermark and completed-retro records"
 }
 
+# A quota-axi stub whose five_hour and seven_day percentUsed come from the call's environment ("none" drops the window).
+fake_quota() {
+  mkdir -p "$TMP_ROOT/fakebin"
+  cat > "$TMP_ROOT/fakebin/quota-axi" <<'STUB'
+#!/usr/bin/env bash
+[ "${FAKE_QUOTA_FAIL:-}" != 1 ] || exit 1
+w=
+[ "${FAKE_5H:-10}" = none ] || w="{\"id\":\"five_hour\",\"percentUsed\":${FAKE_5H:-10}}"
+[ "${FAKE_7D:-10}" = none ] || w="$w${w:+,}{\"id\":\"seven_day\",\"percentUsed\":${FAKE_7D:-10}}"
+printf '{"generatedAt":"t","schemaVersion":5,"providers":[{"provider":"claude","label":"Claude","source":"oauth","plan":"team","account":{"accountId":"x","email":"a@b.c","organization":"o","identityStatus":"verified"},"windows":[%s],"attempts":[],"state":{"status":"fresh","stale":false,"refreshedAt":"t","sourcesTried":[]},"quotaSemantics":{"status":"known","description":"d","effectiveAvailability":[{"scope":"all_models","status":"known","effectivePercentRemaining":50,"boundedBy":["five_hour"],"limitingWindowIds":["five_hour"],"runway":{"status":"through_reset"}}]}}]}\n' "$w"
+STUB
+  chmod +x "$TMP_ROOT/fakebin/quota-axi"
+}
+
+tick() { PATH="$TMP_ROOT/fakebin:$PATH" bash "$RETRO" tick "$@"; }
+notes() { find "$MAIN/state/inbox" -maxdepth 1 -type f -name '*.note' 2>/dev/null | wc -l | tr -d ' '; }
+reset_tick() {
+  rm -f "$MAIN/state/retro.posted" "$MAIN/state/retro.done" "$MAIN"/state/*.meta
+  mv -f "$SESSION" "$SESSION.off" 2>/dev/null || true
+  unset FAKE_5H FAKE_7D FAKE_QUOTA_FAIL
+}
+
+test_tick_gate() {
+  local out
+  fake_quota
+  reset_tick
+  out=$(tick --explain)
+  assert_equals "decision: skip - off: no config/retro" "$out" "no config means the feature is off"
+  assert_equals "" "$(tick)" "a skipping tick is silent"
+
+  printf '# retro\nquiet_minutes=60\nmax_used_percent=80\nweekly_day=Mon\n' > "$MAIN/config/retro"
+  out=$(tick --explain --dry-run)
+  assert_contains "$out" "decision: post (dry run, nothing posted) - quiet, five_hour 10%, seven_day 10%" "a quiet, low-usage home passes"
+  assert_equals 0 "$(notes)" "a dry run posts nothing"
+  assert_absent "$MAIN/state/retro.posted" "a dry run records nothing"
+
+  out=$(FAKE_5H=80 FAKE_7D=80 tick --explain --dry-run)
+  assert_contains "$out" "decision: post" "exactly the threshold still runs"
+  out=$(FAKE_5H=81 tick --explain)
+  assert_contains "$out" "skip - usage over 80%: five_hour 81%, seven_day 10%" "the 5-hour window over the threshold stops the retro"
+  out=$(FAKE_7D=95.5 tick --explain)
+  assert_contains "$out" "skip - usage over 80%: five_hour 10%, seven_day 95.5%" "the 7-day window over the threshold stops the retro"
+  out=$(FAKE_QUOTA_FAIL=1 tick --explain)
+  assert_contains "$out" "skip - quota unreadable" "an unreadable quota means do not run"
+  out=$(FAKE_7D=none tick --explain)
+  assert_contains "$out" "skip - quota unreadable: no five_hour and seven_day window" "a missing window means do not run"
+  assert_equals 0 "$(notes)" "no skip posted a note"
+
+  mkdir -p "$(dirname "$SESSION")"
+  : > "$SESSION"
+  assert_contains "$(tick --explain)" "skip - busy: main session active 0 min ago" "recent main-session chat is busy"
+  touch -t 202001010000 "$SESSION"
+  assert_contains "$(tick --explain --dry-run)" "decision: post" "old chat activity is quiet"
+
+  printf 'window=fm:fm-w\nkind=ship\n' > "$MAIN/state/w.meta"
+  assert_contains "$(tick --explain)" "skip - busy: live workers: w" "a worker that is not provably finished is busy"
+  printf 'window=fm:fm-m\nkind=secondmate\n' > "$MAIN/state/w.meta"
+  assert_contains "$(tick --explain --dry-run)" "decision: post" "a persistent secondmate does not count"
+  pass "retro: the tick gate skips on off, busy, usage over either window and unreadable quota"
+}
+
+test_tick_posts_once() {
+  local out today week
+  today=$(date +%Y-%m-%d) week=$(date +%G-W%V)
+  reset_tick
+  out=$(tick --explain) || fail "tick failed"
+  assert_contains "$out" "decision: post - quiet" "the first tick posts"
+  assert_equals 1 "$(notes)" "one note was posted"
+  assert_contains "$(find "$MAIN/state/inbox" -maxdepth 1 -type f -name '*.note' -exec cat {} +)" "load the retro skill" "the note names the retro skill"
+  assert_contains "$(cat "$MAIN/state/retro.posted")" "daily $today " "the post is recorded"
+  out=$(tick --explain)
+  assert_contains "$out" "skip - a daily retro is already posted or done for $today" "a second tick the same day does not post"
+  assert_equals 1 "$(notes)" "no second note"
+
+  reset_tick
+  printf 'daily %s 1\n' "$today" > "$MAIN/state/retro.done"
+  assert_contains "$(tick --explain)" "skip - a daily retro is already posted or done" "a retro done today also stops it"
+
+  reset_tick
+  printf 'weekly_day=%s\n' "$(LC_ALL=C date +%a)" >> "$MAIN/config/retro"
+  out=$(tick --explain)
+  assert_contains "$out" "Also dispatch the weekly recap for $week" "the configured weekday adds the weekly recap"
+  assert_contains "$(cat "$MAIN/state/retro.posted")" "weekly $week " "the weekly post is recorded"
+
+  reset_tick
+  printf 'weekly_day=%s\n' "$(LC_ALL=C date -v+1d +%a 2>/dev/null || LC_ALL=C date -d tomorrow +%a)" >> "$MAIN/config/retro"
+  assert_not_contains "$(tick --explain --dry-run)" "weekly recap" "another weekday posts the daily only"
+  pass "retro: a passing tick posts one note, records it and never double-posts"
+}
+
+test_launchd() {
+  local dir=$TMP_ROOT/launchagents plist
+  [ "$(uname)" = Darwin ] || { pass "retro: launchd install skipped off macOS"; return 0; }
+  cat > "$TMP_ROOT/fakebin/launchctl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$LAUNCHCTL_LOG"
+STUB
+  chmod +x "$TMP_ROOT/fakebin/launchctl"
+  export LAUNCHCTL_LOG=$TMP_ROOT/launchctl.log FM_LAUNCHD_DIR=$dir
+  rm -f "$MAIN/config/retro"
+  PATH="$TMP_ROOT/fakebin:$PATH" bash "$RETRO" install-launchd >/dev/null 2>&1 && fail "install-launchd ran without config/retro"
+  printf 'quiet_minutes=60\n' > "$MAIN/config/retro"
+  PATH="$TMP_ROOT/fakebin:$PATH" bash "$RETRO" install-launchd >/dev/null || fail "install-launchd failed"
+  plist=$(find "$dir" -name 'com.firstmate.retro.*.plist')
+  assert_present "$plist" "the plist is written"
+  assert_contains "$(cat "$plist")" "<string>$MAIN</string>" "the plist pins FM_HOME"
+  assert_contains "$(cat "$plist")" "<string>$ROOT/bin/fm-retro.sh</string>" "the plist runs this code root's tick"
+  assert_contains "$(cat "$plist")" "<integer>3600</integer>" "the tick is hourly"
+  assert_not_contains "$(cat "$plist")" "@" "no placeholder is left"
+  python3 -c 'import plistlib,sys; plistlib.load(open(sys.argv[1], "rb"))' "$plist" || fail "the plist is not valid"
+  assert_contains "$(cat "$LAUNCHCTL_LOG")" "bootstrap gui/$(id -u) $plist" "the job is loaded"
+  PATH="$TMP_ROOT/fakebin:$PATH" bash "$RETRO" uninstall-launchd >/dev/null || fail "uninstall failed"
+  assert_absent "$plist" "uninstall removes the plist"
+  assert_contains "$(cat "$LAUNCHCTL_LOG")" "bootout gui/$(id -u)/com.firstmate.retro." "uninstall unloads the job"
+  pass "retro: launchd install renders an hourly job for this home and uninstall removes it"
+}
+
 write_fixture
 test_digest_flags_outliers
 test_since_forms_and_watermark
+test_tick_gate
+test_tick_posts_once
+test_launchd
