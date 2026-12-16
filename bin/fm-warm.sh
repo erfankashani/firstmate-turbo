@@ -190,9 +190,9 @@ context() {  # <id>
   file=$(transcript "$1") || return 1
   if [ "$h" = agy ]; then
     CTX_TOKENS=$(tail -n 400 "$file" 2>/dev/null | jq -R -r 'fromjson? | select(.type == "PLANNER_RESPONSE" and (.input_tokens != null or .cache_read_tokens != null))
-      | ((.input_tokens // 0) + (.cache_read_tokens // 0))' 2>/dev/null | tail -n 1)
+      | ((.input_tokens // 0) + (.cache_read_tokens // 0))' 2>/dev/null | tr -d '\r' | tail -n 1)
     at=$(tail -n 400 "$file" 2>/dev/null | jq -R -r 'fromjson? | select(.type == "PLANNER_RESPONSE" and .created_at != null)
-      | .created_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601' 2>/dev/null | tail -n 1)
+      | .created_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601' 2>/dev/null | tr -d '\r' | tail -n 1)
     [ -n "$at" ] || at=$(stat -c %Y "$file" 2>/dev/null || stat -f %m "$file" 2>/dev/null || true)
   else
     CTX_TOKENS=$(fm_warm_compact_context_tokens "$file")

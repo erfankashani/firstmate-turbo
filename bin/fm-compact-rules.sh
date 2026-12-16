@@ -322,13 +322,13 @@ parse_window_tokens() {  # <e.g. 300K | 1M | 300000>
 agy_stow_note() {  # <agy stop hook payload>
   local cid agy_dir transcript tokens win_raw window point
   enabled || return 0
-  cid=$(printf '%s' "$1" | jq -r '.conversationId // empty' 2>/dev/null || true)
+  cid=$(printf '%s' "$1" | jq -r '.conversationId // empty' 2>/dev/null | tr -d '\r' || true)
   [ -n "$cid" ] || return 0
   [ ! -f "$NOTED" ] || [ "$(cat "$NOTED" 2>/dev/null || true)" != "$cid" ] || return 0
   agy_dir=${AGY_BRAIN_DIR:-$HOME/.gemini/antigravity-cli/brain}
   transcript="$agy_dir/$cid/.system_generated/logs/transcript.jsonl"
   [ -r "$transcript" ] || return 0
-  tokens=$(tail -n 200 "$transcript" 2>/dev/null | jq -R -r 'fromjson? | select(.type == "PLANNER_RESPONSE" and (.input_tokens != null or .cache_read_tokens != null)) | ((.input_tokens // 0) + (.cache_read_tokens // 0))' 2>/dev/null | tail -n 1)
+  tokens=$(tail -n 200 "$transcript" 2>/dev/null | jq -R -r 'fromjson? | select(.type == "PLANNER_RESPONSE" and (.input_tokens != null or .cache_read_tokens != null)) | ((.input_tokens // 0) + (.cache_read_tokens // 0))' 2>/dev/null | tr -d '\r' | tail -n 1)
   case "$tokens" in ''|*[!0-9]*) return 0 ;; esac
   win_raw=${AGY_CLI_AUTO_COMPACT_OVERRIDE:-}
   if [ -z "$win_raw" ] && [ -f "$CONFIG/agy-lean" ]; then

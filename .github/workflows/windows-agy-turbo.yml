@@ -1,0 +1,45 @@
+name: Windows AGY Turbo E2E
+
+on:
+  push:
+    branches: [turbo, turbo-windows-agy]
+  pull_request:
+    branches: [turbo, turbo-windows-agy]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-agy-turbo-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref_name || github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  windows-agy-turbo:
+    name: Windows + AGY Turbo E2E
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Ensure jq is available on Windows
+        shell: pwsh
+        run: |
+          if (-not (Get-Command jq -ErrorAction SilentlyContinue)) {
+            choco install jq --no-progress --limit-output -y
+          }
+          jq --version
+          python --version
+
+      - name: Run Windows + AGY Turbo E2E test suite
+        run: |
+          set -eu
+          bash tests/fm-windows-agy-turbo.test.sh
+
+      - name: Verify test runner coverage registration
+        run: |
+          set -eu
+          bash bin/fm-test-run.sh --check-coverage

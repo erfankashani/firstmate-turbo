@@ -158,8 +158,10 @@
 set -eu
 
 now_ms() {
-  if command -v python3 >/dev/null 2>&1; then
+  if command -v python3 >/dev/null 2>&1 && python3 --version >/dev/null 2>&1; then
     python3 -c 'import time; print(int(time.time() * 1000))'
+  elif command -v python >/dev/null 2>&1 && python --version >/dev/null 2>&1; then
+    python -c 'import time; print(int(time.time() * 1000))'
   else
     echo $(($(date +%s) * 1000))
   fi
@@ -442,7 +444,7 @@ family_for_basename() {
     fm-supervision-host.test.sh|fm-supervision-host-drain.test.sh|\
     fm-supervision-host-hook.test.sh|fm-supervision-host-park.test.sh|\
     fm-host-mirror.test.sh|fm-short-memory.test.sh|fm-short-memory-host.test.sh|\
-    fm-compact-rules.test.sh)
+    fm-compact-rules.test.sh|fm-windows-agy-turbo.test.sh)
       printf '%s\n' afk
       ;;
     fm-bearings-board-render.test.sh|fm-bearings-snapshot.test.sh|fm-contributions.test.sh|\
@@ -1390,6 +1392,10 @@ families_for_changed_path() {
       ;;
     bin/fm-compact-rules.sh)
       printf '%s\n' __script__:fm-compact-rules.test.sh
+      printf '%s\n' __script__:fm-windows-agy-turbo.test.sh
+      ;;
+    bin/fm-agy-lean.sh|bin/fm-win-env.sh)
+      printf '%s\n' __script__:fm-windows-agy-turbo.test.sh
       ;;
     bin/fm-dashboard.*)
       printf '%s\n' __script__:fm-dashboard.test.sh
@@ -1397,6 +1403,7 @@ families_for_changed_path() {
     bin/fm-schedule.*)
       printf '%s\n' __script__:fm-schedule.test.sh
       printf '%s\n' __script__:fm-dashboard.test.sh
+      printf '%s\n' __script__:fm-windows-agy-turbo.test.sh
       ;;
     bin/fm-supervisor-target-lib.sh)
       printf '%s\n' watcher-wake-lock

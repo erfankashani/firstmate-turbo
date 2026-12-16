@@ -173,12 +173,12 @@ agy_discover_pane() {  # prints "<pane_id>\t<agent_status>" for live agy primary
     | select(.agent == "agy")
     | (.cwd // "" | split("\\") | join("/") | sub("/+$"; "") | ascii_downcase) as $c
     | select($c == $h)
-    | "\(.pane_id)\t\(.agent_status // "unknown")"' 2>/dev/null | head -n 1
+    | "\(.pane_id)\t\(.agent_status // "unknown")"' 2>/dev/null | tr -d '\r' | head -n 1
 }
 
 agy_pane_status() {  # <pane_id>
   herdr agent list 2>/dev/null | jq -r --arg p "$1" '
-    (.result.agents // [])[] | select(.pane_id == $p) | (.agent_status // "unknown")' 2>/dev/null | head -n 1
+    (.result.agents // [])[] | select(.pane_id == $p) | (.agent_status // "unknown")' 2>/dev/null | tr -d '\r' | head -n 1
 }
 
 reset_agy_session() {  # <pane_id> <transcript>
@@ -244,6 +244,7 @@ cmd_tick() {
   now_s=$(date +%s)
   idle=$((now_s - last_at))
   [ "$idle" -ge "$FM_SHORT_MEMORY_IDLE" ] || noop "idle ${idle}s < threshold ${FM_SHORT_MEMORY_IDLE}s (context $tokens tokens)"
+  [ "$idle" -lt "$FM_SHORT_MEMORY_CACHE_TTL" ] || noop "cache expired (idle ${idle}s >= ttl ${FM_SHORT_MEMORY_CACHE_TTL}s); leaving cold session alone"
   if [ "$dry" = 1 ]; then
     [ "$explain" = 0 ] || echo "decision: reset (dry run) - pane=$pane tokens=$tokens idle=${idle}s"
     exit 0
@@ -252,10 +253,45 @@ cmd_tick() {
   [ "$explain" = 0 ] || echo "decision: reset - cleared pane=$pane tokens=$tokens idle=${idle}s"
 }
 
+win_timer_name() {
+  local home_real hash
+  home_real=$(cd "$FM_HOME" 2>/dev/null && (pwd -W 2>/dev/null || pwd -P)) || home_real=$FM_HOME
+  hash=$(printf '%s' "$home_real" | sha1sum 2>/dev/null | awk '{print substr($1,1,10)}')
+  printf 'Firstmate-ShortMemory-%s' "${hash:-default}"
+}
+
+cmd_install_timer() {
+  local task_name runner home_win bash_win script_posix ps_reg
+  case "${OSTYPE:-$(uname -s 2>/dev/null || true)}" in
+    msys*|cygwin*|win32*|MINGW*|MSYS*|CYGWIN*) ;;
+    *) echo "fm-short-memory: install-timer is Windows-only (macOS uses supervision host)" >&2; exit 1 ;;
+  esac
+  task_name=$(win_timer_name)
+  home_win=$(cd "$FM_HOME" && pwd -W)
+  script_posix=$(cd "$SCRIPT_DIR" && pwd -W)/fm-short-memory.sh
+  bash_win=$(cygpath -w "$(command -v bash)" 2>/dev/null || printf '%s' "C:\\Users\\${USERNAME:-}\\AppData\\Local\\Programs\\Git\\bin\\bash.exe")
+  mkdir -p "$STATE"
+  runner=$(cygpath -w "$STATE/.short-memory-tick.ps1" 2>/dev/null || printf '%s\\.short-memory-tick.ps1' "${home_win//\//\\}\\state")
+  printf "\$env:FM_HOME = '%s'\n& '%s' '%s' tick\n" "$home_win" "$bash_win" "$script_posix" > "$STATE/.short-memory-tick.ps1"
+  ps_reg="\$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"$runner\"'; \$t = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650); \$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable; Register-ScheduledTask -TaskName '$task_name' -Action \$a -Trigger \$t -Settings \$s -Force | Out-Null"
+  powershell.exe -NoProfile -NonInteractive -Command "$ps_reg"
+  echo "installed: $task_name (every 5 minutes)"
+}
+
+cmd_uninstall_timer() {
+  local task_name
+  task_name=$(win_timer_name)
+  schtasks /Delete /TN "$task_name" /F >/dev/null 2>&1 || true
+  rm -f "$STATE/.short-memory-tick.ps1"
+  echo "uninstalled: $task_name"
+}
+
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 case "${1:-}" in
   reset | reset-now) reset_session ;;
   tick) shift; cmd_tick "$@" ;;
+  install-timer) cmd_install_timer ;;
+  uninstall-timer) cmd_uninstall_timer ;;
   handoff) handoff ;;
-  *) echo "usage: fm-short-memory.sh reset|reset-now|tick|handoff" >&2; exit 2 ;;
+  *) echo "usage: fm-short-memory.sh reset|reset-now|tick|install-timer|uninstall-timer|handoff" >&2; exit 2 ;;
 esac
