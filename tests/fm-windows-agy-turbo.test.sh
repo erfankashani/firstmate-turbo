@@ -321,6 +321,33 @@ PY
     "fm-dashboard.py prices Gemini 4 models with zero unpriced calls"
 }
 
+# 14: Windows jq.exe CRLF guard (LF-only output, exit code preservation, subshell inheritance, hook coverage)
+t_windows_jq_lf_only_and_hook_guard() {
+  local val child_val ec hook_scripts s
+  # Verify jq output has zero CR bytes and preserves exact equality & error exit codes
+  val=$(printf '{"a":"NO_TOOL_CALL"}\n' | jq -r '.a')
+  assert_equals "NO_TOOL_CALL" "$val" \
+    "jq -r emits LF-only output with no trailing CR after sourcing fm-win-env.sh"
+
+  child_val=$(bash -c 'printf "{\"a\":\"NO_TOOL_CALL\"}\n" | jq -r ".a"')
+  assert_equals "NO_TOOL_CALL" "$child_val" \
+    "LF-only jq function propagates to child bash subshells"
+
+  set +e
+  printf 'not-json\n' | jq . >/dev/null 2>&1
+  ec=$?
+  set -e
+  assert_not_equals "0" "$ec" \
+    "LF-only jq wrapper preserves non-zero exit code on invalid JSON"
+
+  # Static CI guard: every hook entrypoint in .agents/hooks.json must source fm-win-env.sh
+  hook_scripts=$(grep -oE 'bin/fm-[a-z0-9-]+\.sh' "$ROOT/.agents/hooks.json" | sort -u)
+  for s in $hook_scripts; do
+    assert_grep 'fm-win-env.sh' "$ROOT/$s" \
+      "hook entrypoint $s sources bin/fm-win-env.sh for Windows PATH and LF-only jq"
+  done
+}
+
 fm_test_run \
   t_agy_lean_and_permission_mode \
   t_startup_memory_budget \
@@ -331,4 +358,5 @@ fm_test_run \
   t_short_memory_cache_ttl_window \
   t_scheduler_and_timer_surface \
   t_warm_agy_quota_parsing \
-  t_dashboard_agy_usage
+  t_dashboard_agy_usage \
+  t_windows_jq_lf_only_and_hook_guard

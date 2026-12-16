@@ -56,5 +56,15 @@ case "${OSTYPE:-$(uname -s 2>/dev/null || true)}" in
       _FM_WIN_ENV_APPLIED=1
       unset _fm_win_home _fm_drive _fm_node_env _fm_conda_base _fm_git_root _fm_herdr_bin _fm_agy_bin _fm_az_bin _fm_gh_bin _fm_prepend _fm_d
     fi
+    # Native Windows jq.exe writes CRLF (\r\n) by default, which breaks exact
+    # Bash string/integer checks (e.g. [ "$TERM_REASON" != "NO_TOOL_CALL" ]).
+    # -b forces LF-only stdout while preserving jq's exit code; export -f
+    # propagates it to every child bash script in the fleet.
+    if [ "$(type -t jq 2>/dev/null || true)" != function ] \
+      && command -v jq >/dev/null 2>&1 \
+      && command jq -b -n 1 >/dev/null 2>&1; then
+      jq() { command jq -b "$@"; }
+      export -f jq
+    fi
     ;;
 esac
