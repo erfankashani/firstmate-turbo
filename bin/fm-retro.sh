@@ -86,7 +86,7 @@ chat_idle_minutes() {
   done < <(ls -t "$dir"/*.jsonl 2>/dev/null)
   [ -n "$log" ] || return 0
   at=$(fm_short_memory_last_real_message "$log")
-  echo $(( ($(date +%s) - ${at:-$(stat -f %m "$log" 2>/dev/null || stat -c %Y "$log")}) / 60 ))
+  echo $(( ($(date +%s) - ${at:-$(stat -c %Y "$log" 2>/dev/null || stat -f %m "$log")}) / 60 ))
 }
 
 cmd_tick() {
