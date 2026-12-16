@@ -89,8 +89,9 @@
 # RSS (ps) and kills the root above FM_LINT_LOCAL_RSS_MIB (default a quarter of
 # physical RAM divided by the worker count, so all workers together stay within
 # that quarter; 2048 MiB each on a 16 GB Mac). A killed root takes the memory
-# fallback below; a root that still exceeds the cap without sources fails with
-# reason=memory, and --fast or a higher FM_LINT_LOCAL_RSS_MIB is the way out.
+# fallback below. Without FM_LINT_REQUIRE_BOUNDS, a root that still fails for
+# memory is reported SKIPPED (reason=memory-skipped) and does not fail the run:
+# CI covers it.
 # FM_LINT_GUARD_POLL (default 0.2 seconds) sets the polling interval. A local
 # run (no explicit paths, not CI) diffs against origin/HEAD, the default
 # branch, so a fork whose mainline is not main is not diffed against main.
@@ -113,7 +114,8 @@
 # <telemetry-without-.tsv>.roots.tsv (or <telemetry>.roots.tsv if there is no
 # .tsv suffix); otherwise it lives only in the
 # run's scratch dir. Reason values are ok, findings, memory-fallback,
-# timeout, memory, signal:<sig>, limit-unavailable, or error:<rc>.
+# memory-skipped, timeout, memory, signal:<sig>, limit-unavailable, or
+# error:<rc>.
 # Memory requires process-level evidence (a GHC exhaustion status or runtime
 # error on stderr), not an echoed source excerpt or an OOM phrase in a
 # filename. In partition mode begin/end
@@ -399,6 +401,13 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
     rss_kib=$(fm_lint_root_rss "$rss_file")
     cat "$root_out" "$root_err" >> "$output_dir/shard.$shard_index.out"
   fi
+  # Local only: a root this host cannot fit is left to CI, not failed.
+  if [ "$reason" = memory ] && [ "${FM_LINT_INTERNAL_BOUNDED:-none}" = none ]; then
+    printf "fm-lint: SKIPPED %s: left for GitHub CI, exceeds this host's lint memory cap\n" \
+      "$path" >> "$output_dir/shard.$shard_index.out"
+    reason=memory-skipped
+    invocation_rc=0
+  fi
   end_ms=$(fm_lint_now_ms)
   duration_ms=$((end_ms - start_ms))
   if [ -n "${FM_LINT_INTERNAL_ROOTS_LOG:-}" ]; then
@@ -407,7 +416,7 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
       "$start_ms" "$end_ms" "$duration_ms" "$invocation_rc" "$reason" "$rss_kib" "$final_follow_sources" \
       >> "$FM_LINT_INTERNAL_ROOTS_LOG"
   fi
-  if [ "${FM_LINT_INTERNAL_PROGRESS:-0}" = 1 ] || { [ "$reason" != ok ] && [ "$reason" != findings ] && [ "$reason" != memory-fallback ]; }; then
+  if [ "${FM_LINT_INTERNAL_PROGRESS:-0}" = 1 ] || { [ "$reason" != ok ] && [ "$reason" != findings ] && [ "$reason" != memory-fallback ] && [ "$reason" != memory-skipped ]; }; then
     printf 'fm-lint: end %s reason=%s rc=%s duration_ms=%s rss_kib=%s\n' \
       "$path" "$reason" "$invocation_rc" "$duration_ms" "$rss_kib" >&2
   fi

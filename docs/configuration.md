@@ -4076,7 +4076,7 @@ Runtime tuning via environment variables (defaults shown):
 
 The [SSH transport header](../bin/fm-on.sh) owns the defaults and accepted values for `FM_SSH_CONNECT_TIMEOUT`, `FM_SSH_ALIVE_INTERVAL`, and `FM_SSH_ALIVE_COUNT_MAX`.
 
-Local [`bin/fm-lint.sh`](../bin/fm-lint.sh) runs cap each ShellCheck process's resident memory at `FM_LINT_LOCAL_RSS_MIB` (default a quarter of physical RAM divided by `FM_LINT_JOBS`) and retry a capped root without source following; CI keeps its enforced bounds.
+Local [`bin/fm-lint.sh`](../bin/fm-lint.sh) runs cap each ShellCheck process's resident memory at `FM_LINT_LOCAL_RSS_MIB` (default a quarter of physical RAM divided by `FM_LINT_JOBS`) and retry a capped root without source following; a root that still exceeds it is reported as skipped without failing the run; CI keeps its enforced bounds and fails on a memory trip.
 The script header owns the guard, its `FM_LINT_GUARD_POLL` interval, and the failure behavior.
 
 Pi worker model-stream observation is optional.
