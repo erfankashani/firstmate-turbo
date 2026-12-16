@@ -47,6 +47,8 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-win-env.sh
+[ ! -f "$SCRIPT_DIR/fm-win-env.sh" ] || . "$SCRIPT_DIR/fm-win-env.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-$FM_ROOT}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -150,27 +152,53 @@ activity() {  # <id>: changes whenever the status log or steering inbox grows
   printf '%s/%s' "$(wc -c < "$STATE/$1.status" 2>/dev/null | tr -d ' ')" "$(next_seq "$1")"
 }
 
-# The Claude worker's newest session log under its account's config directory.
+# The worker's newest session log (Claude or agy).
 transcript() {  # <id>
-  local root wt
-  [ "$(meta_get "$1" harness)" = claude ] || return 1
-  root=$(meta_get "$1" account)
-  case "$root" in
-    '') root=${CLAUDE_CONFIG_DIR:-$HOME/.claude} ;;
-    ordinary) root=$HOME/.claude ;;
-  esac
-  wt=$(cd "$(meta_get "$1" worktree)" 2>/dev/null && pwd -P) || return 1
-  # shellcheck disable=SC2012 # Session logs are named by id; newest wins.
-  ls -t "$root/projects/${wt//[^A-Za-z0-9]/-}"/*.jsonl 2>/dev/null | head -1
+  local h root wt agy_dir f
+  h=$(meta_get "$1" harness)
+  if [ "$h" = claude ]; then
+    root=$(meta_get "$1" account)
+    case "$root" in
+      '') root=${CLAUDE_CONFIG_DIR:-$HOME/.claude} ;;
+      ordinary) root=$HOME/.claude ;;
+    esac
+    wt=$(cd "$(meta_get "$1" worktree)" 2>/dev/null && pwd -P) || return 1
+    # shellcheck disable=SC2012 # Session logs are named by id; newest wins.
+    ls -t "$root/projects/${wt//[^A-Za-z0-9]/-}"/*.jsonl 2>/dev/null | head -1
+    return
+  fi
+  if [ "$h" = agy ]; then
+    agy_dir=${AGY_BRAIN_DIR:-$HOME/.gemini/antigravity-cli/brain}
+    [ -d "$agy_dir" ] || return 1
+    # shellcheck disable=SC2012 # Conversation dirs are uuid names; newest wins.
+    while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      if head -n 5 "$f" 2>/dev/null | grep -qF "$1"; then
+        printf '%s\n' "$f"
+        return 0
+      fi
+    done < <(ls -t "$agy_dir"/*/.system_generated/logs/transcript.jsonl 2>/dev/null)
+    return 1
+  fi
+  return 1
 }
-# Sets CTX_TOKENS and CTX_AGE (seconds since the last request) for a Claude
-# worker; fails, saying so once, when its transcript cannot tell.
+# Sets CTX_TOKENS and CTX_AGE (seconds since the last request) for a Claude or
+# agy worker; fails, saying so once, when its transcript cannot tell.
 context() {  # <id>
-  local file at
+  local file at h
+  h=$(meta_get "$1" harness)
   file=$(transcript "$1") || return 1
-  CTX_TOKENS=$(fm_warm_compact_context_tokens "$file")
-  at=$(tail -n 400 "$file" 2>/dev/null | jq -R -r 'fromjson? | select(.type == "assistant" and .message.usage != null)
-    | .timestamp | sub("\\.[0-9]+"; "") | fromdate' 2>/dev/null | tail -n 1)
+  if [ "$h" = agy ]; then
+    CTX_TOKENS=$(tail -n 400 "$file" 2>/dev/null | jq -R -r 'fromjson? | select(.type == "PLANNER_RESPONSE" and (.input_tokens != null or .cache_read_tokens != null))
+      | ((.input_tokens // 0) + (.cache_read_tokens // 0))' 2>/dev/null | tail -n 1)
+    at=$(tail -n 400 "$file" 2>/dev/null | jq -R -r 'fromjson? | select(.type == "PLANNER_RESPONSE" and .created_at != null)
+      | .created_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601' 2>/dev/null | tail -n 1)
+    [ -n "$at" ] || at=$(stat -c %Y "$file" 2>/dev/null || stat -f %m "$file" 2>/dev/null || true)
+  else
+    CTX_TOKENS=$(fm_warm_compact_context_tokens "$file")
+    at=$(tail -n 400 "$file" 2>/dev/null | jq -R -r 'fromjson? | select(.type == "assistant" and .message.usage != null)
+      | .timestamp | sub("\\.[0-9]+"; "") | fromdate' 2>/dev/null | tail -n 1)
+  fi
   if [ -z "$CTX_TOKENS" ] || [ -z "$at" ]; then
     # A worker that has not reported may simply have no transcript yet.
     [ ! -s "$STATE/$1.status" ] || say_once .warm-context-unavailable "task=$1" \

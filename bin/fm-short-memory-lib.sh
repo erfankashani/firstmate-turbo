@@ -65,6 +65,37 @@ fm_short_memory_last_real_message() {
     | .last // empty' "$1" || true
 }
 
+# --- agy (Antigravity CLI) transcript helpers -------------------------------
+
+fm_short_memory_agy_transcript() {
+  local agy_dir=${AGY_BRAIN_DIR:-$HOME/.gemini/antigravity-cli/brain}
+  [ -d "$agy_dir" ] || return 1
+  # shellcheck disable=SC2012 # Conversation dirs are uuid names; newest wins.
+  ls -t "$agy_dir"/*/.system_generated/logs/transcript.jsonl 2>/dev/null | head -n 1
+}
+
+# shellcheck disable=SC2016 # jq program
+fm_short_memory_agy_last_real_message() {  # <transcript.jsonl>
+  local at
+  [ -r "${1:-}" ] || return 0
+  at=$(tail -n 300 "$1" 2>/dev/null | jq -Rn -r '
+    def ts: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+    reduce (inputs | fromjson? | select(.created_at != null and ((.type == "USER_INPUT" and .source == "USER_EXPLICIT") or .type == "PLANNER_RESPONSE"))) as $e
+      (null; ($e.created_at | ts))
+    | . // empty' 2>/dev/null || true)
+  if [ -z "$at" ]; then
+    at=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || true)
+  fi
+  [ -z "$at" ] || printf '%s\n' "$at"
+}
+
+fm_short_memory_agy_context_tokens() {  # <transcript.jsonl>
+  [ -r "${1:-}" ] || return 0
+  tail -n 300 "$1" 2>/dev/null | jq -R -r '
+    fromjson? | select(.type == "PLANNER_RESPONSE" and (.input_tokens != null or .cache_read_tokens != null))
+    | ((.input_tokens // 0) + (.cache_read_tokens // 0))' 2>/dev/null | tail -n 1
+}
+
 # --- the captain's conversation (bin/fm-host-mirror.sh owns the mirror) ------
 
 fm_short_memory_mirror_has() {  # <jq filter over one entry> [jq args...]

@@ -41,6 +41,10 @@ if [ -z "$SOURCE" ] && [ ! -t 0 ]; then
 fi
 
 DIGEST=$("$SCRIPT_DIR/fm-sessionstart-run.sh" --source "${SOURCE:-startup}" </dev/null 2>/dev/null || true)
+COMPACT_RULES=$("$SCRIPT_DIR/fm-compact-rules.sh" agy-instructions </dev/null 2>/dev/null || true)
+if [ -n "$COMPACT_RULES" ]; then
+  DIGEST="${DIGEST:+$DIGEST$'\n\n'}$COMPACT_RULES"
+fi
 if [ -z "$DIGEST" ] || ! command -v jq >/dev/null 2>&1; then
   printf '{}\n'
   exit 0

@@ -561,6 +561,10 @@ WAIT_BLOCK=
 if [ -e "$CONFIG/wait-no-turns" ]; then
   WAIT_BLOCK="$WAIT_SECTION"$'\n\n'
 fi
+if [ -e "$CONFIG/worker-compact-rules" ] && [ -x "$FM_ROOT/bin/fm-compact-rules.sh" ]; then
+  WORKER_COMPACT_TXT=$("$FM_ROOT/bin/fm-compact-rules.sh" worker-rules </dev/null 2>/dev/null || true)
+  [ -z "$WORKER_COMPACT_TXT" ] || WAIT_BLOCK="${WAIT_BLOCK}${WORKER_COMPACT_TXT}"$'\n\n'
+fi
 
 # Ship and scout workers record script steps for the live board;
 # bin/fm-progress.sh owns the record.
