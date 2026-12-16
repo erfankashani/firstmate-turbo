@@ -359,13 +359,85 @@ quota_read() {  # <account>
     | select(.id == "five_hour" or .id == "seven_day")
     | (.percentRemaining // (if (.percentUsed | type) == "number" then 100 - .percentUsed else empty end)) as $left
     | "\(.id) \(100 - $left | floor) \((.resetsAt // "") | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdate? // 9999999999)"
-  ' 2>/dev/null)
+  ' 2>/dev/null | tr -d '\r')
   [ -n "$rows" ] || { quota_unavailable "$account" "quota-axi reported no five_hour or seven_day window"; return 1; }
   printf '%s\n' "$rows"
 }
 
+# Parse "1d23h", "22d23h", "4h30m" into seconds from now.
+agy_duration_to_epoch() {  # <dur> <now>
+  local dur=${1:-} now=${2:-$(date +%s)} secs=0 n
+  for unit in d h m; do
+    n=$(printf '%s' "$dur" | grep -oE "[0-9]+${unit}" | head -n 1 | tr -d "$unit" || true)
+    case "$n" in ''|*[!0-9]*) continue ;; esac
+    case "$unit" in
+      d) secs=$((secs + n * 86400)) ;;
+      h) secs=$((secs + n * 3600)) ;;
+      m) secs=$((secs + n * 60)) ;;
+    esac
+  done
+  if [ "$secs" -gt 0 ]; then printf '%s' $((now + secs)); else printf '9999999999'; fi
+}
+
+# Parse weekly/monthly budget from an agy TUI status line:
+#   wk $27.51/$110 ($82.49 left, 75%, in 1d23h) | mo $27.51/$440 ($412.49 left, 94%, in 22d23h)
+agy_parse_status_quota() {  # <text> [now]
+  local text=$1 now=${2:-$(date +%s)} line tag label pct dur used resets out=''
+  line=$(printf '%s\n' "$text" | tr -d '\r' | grep -E '(^|[|[:space:]])(wk|mo)[[:space:]]+\$' | tail -n 1 || true)
+  [ -n "$line" ] || return 1
+  for tag in wk mo; do
+    case "$tag" in wk) label=weekly ;; mo) label=monthly ;; esac
+    pct=$(printf '%s' "$line" | sed -n "s/.*${tag}[[:space:]][^|]*,[[:space:]]*\([0-9][0-9]*\)%.*/\1/p")
+    case "$pct" in ''|*[!0-9]*) continue ;; esac
+    dur=$(printf '%s' "$line" | sed -n "s/.*${tag}[[:space:]][^|]*in[[:space:]]\([0-9dhm][0-9dhm]*\)).*/\1/p")
+    used=$((100 - pct))
+    [ "$used" -ge 0 ] || used=0
+    [ "$used" -le 100 ] || used=100
+    resets=$(agy_duration_to_epoch "$dur" "$now")
+    out="${out}${label} ${used} ${resets}"$'\n'
+  done
+  [ -n "$out" ] || return 1
+  printf '%s' "$out"
+}
+
+# Prints "<window-id> <percent-used> <reset-epoch>" for agy weekly/monthly quota.
+# Prefers quota-axi --provider agy; falls back to reading a live agy pane's
+# status bar when agy -p /quota returns empty groups (e.g. GCP enterprise tier).
+quota_read_agy() {  # [sample_pane_id]
+  local pane=${1:-} bin found json rows tail_txt
+  bin=$(fm_meta_get "$CONFIG/warm-window" quota_axi)
+  if found=$(command -v -- "${bin:-quota-axi}" 2>/dev/null); then
+    if json=$(fm_run_timed 20 env "PATH=${found%/*}:$PATH" "$found" --provider agy --json --full --no-credential-refresh 2>/dev/null </dev/null) \
+      && printf '%s' "$json" | fm_quota_json_valid; then
+      rows=$(printf '%s' "$json" | jq -r "$FM_QUOTA_ROW_JQ"'
+        quota_row(.; "agy"; "") | .windows[]?
+        | (.percentRemaining // (if (.percentUsed | type) == "number" then 100 - .percentUsed else empty end)) as $left
+        | "\(.id) \(100 - $left | floor) \((.resetsAt // "") | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdate? // 9999999999)"
+      ' 2>/dev/null | tr -d '\r')
+      if [ -n "$rows" ]; then
+        printf '%s\n' "$rows"
+        return 0
+      fi
+    fi
+  fi
+  if command -v herdr >/dev/null 2>&1; then
+    if [ -z "$pane" ]; then
+      pane=$(herdr agent list 2>/dev/null | jq -r '(.result.agents // [])[] | select(.agent == "agy") | .pane_id' 2>/dev/null | tr -d '\r' | head -n 1 || true)
+    fi
+    if [ -n "$pane" ]; then
+      tail_txt=$(herdr pane read "$pane" --lines 8 2>/dev/null || true)
+      if rows=$(agy_parse_status_quota "$tail_txt"); then
+        printf '%s\n' "$rows"
+        return 0
+      fi
+    fi
+  fi
+  quota_unavailable "agy" "neither quota-axi --provider agy nor a live agy pane reported weekly/monthly quota"
+  return 1
+}
+
 quota_check() {
-  local now over meta id account accounts='' live='' rows win used resets hit hits asked fresh key a item
+  local now over meta id harness account lane lanes='' live='' rows win used resets hit hits asked fresh key h a item sample_pane label
   now=$(date +%s)
   over="$STATE/.warm-quota-over"
   [ $(( now - $(cat "$STATE/.warm-quota-checked" 2>/dev/null || echo 0) )) -ge "$QUOTA_SECS" ] || return 0
@@ -373,22 +445,41 @@ quota_check() {
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
     id=${meta##*/}; id=${id%.meta}
-    if [ "$(meta_get "$id" harness)" != claude ] || [ -n "$(fm_warm_phase "$STATE" "$id")" ] \
+    harness=$(meta_get "$id" harness)
+    case "$harness" in claude|agy) ;; *) continue ;; esac
+    if [ -n "$(fm_warm_phase "$STATE" "$id")" ] \
       || ! eligible "$id" || ! worth_note "$id" || ! agent_alive "$id"; then
       continue
     fi
     account=$(meta_get "$id" account)
-    live="$live$account|$id"$'\n'
-    case $'\n'"$accounts" in *$'\n'"$account|"$'\n'*) ;; *) accounts="$accounts$account|"$'\n' ;; esac
+    [ "$harness" != agy ] || account=default
+    lane="$harness|$account"
+    live="$live$lane|$id"$'\n'
+    case $'\n'"$lanes" in *$'\n'"$lane"$'\n'*) ;; *) lanes="$lanes$lane"$'\n' ;; esac
   done
   [ -n "$live" ] || return 0
   touch "$over"
-  while IFS='|' read -r account _ <&3; do
-    rows=$(quota_read "$account") || continue
+  while IFS='|' read -r harness account <&3; do
+    [ -n "$harness" ] || continue
+    if [ "$harness" = agy ]; then
+      sample_pane=''
+      while IFS='|' read -r h a id <&4; do
+        if [ "$h" = agy ] && [ -n "$id" ]; then
+          sample_pane=$(meta_get "$id" herdr_pane_id)
+          [ -n "$sample_pane" ] && break
+        fi
+      done 4<<< "$live"
+      rows=$(quota_read_agy "$sample_pane") || continue
+      label=agy
+    else
+      rows=$(quota_read "$account") || continue
+      label=Claude
+    fi
     hit='' hits=''
     while read -r win used resets; do
+      [ -n "$win" ] || continue
       if [ "$used" -lt "$QUOTA_PERCENT" ]; then
-        awk -F '\t' -v k="$account|$win|" 'index($1, k) != 1' "$over" > "$over.tmp" && mv -f "$over.tmp" "$over"
+        awk -F '\t' -v k="$harness:$account|$win|" 'index($1, k) != 1' "$over" > "$over.tmp" && mv -f "$over.tmp" "$over"
       else
         hit="$hit $win at $used%"
         hits="$hits $win:$resets"
@@ -396,12 +487,12 @@ quota_check() {
     done <<< "$rows"
     [ -n "$hit" ] || continue
     asked=
-    while IFS='|' read -r a id <&4; do
-      [ -n "$id" ] && [ "$a" = "$account" ] || continue
+    while IFS='|' read -r h a id <&4; do
+      [ -n "$id" ] && [ "$h" = "$harness" ] && [ "$a" = "$account" ] || continue
       # A "crossing" entry lapses below the threshold or at the window's reset.
       fresh=0 resets=0
       for item in $hits; do
-        key="$account|${item%:*}|$id"
+        key="$harness:$account|${item%:*}|$id"
         awk -F '\t' -v k="$key" -v now="$now" '$1 == k && $2 > now { f = 1 } END { exit !f }' "$over" && continue
         printf '%s\t%s\n' "$key" "${item#*:}" >> "$over"
         fresh=1
@@ -411,8 +502,8 @@ quota_check() {
       [ "$resets" != 9999999999 ] || resets=
       request "$id" quota "$resets" && asked="$asked $id"
     done 4<<< "$live"
-    [ -z "$asked" ] || report "Claude usage$hit: asked$asked to write handoff notes and stop; follow up with bin/fm-send.sh after the limit resets"
-  done 3<<< "$accounts"
+    [ -z "$asked" ] || report "$label usage$hit: asked$asked to write handoff notes and stop; follow up with bin/fm-send.sh after the limit resets"
+  done 3<<< "$lanes"
 }
 
 tick() {

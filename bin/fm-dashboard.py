@@ -497,6 +497,65 @@ class Usage:
             usd = logged
         self.calls[key] = (ts, source, message.get("model") or "unknown", counts, usd)
 
+    def agy_source(self, path):
+        if path in self.sources:
+            return self.sources[path]
+        head = read_text(path, head=65536).replace("\\", "/")
+        if not head:
+            return None
+        source = None
+        for home in sorted(self.known, key=len, reverse=True):
+            h_fwd = home.replace("\\", "/")
+            h_msys = re.sub(r"^([A-Za-z]):/", lambda m: "/" + m.group(1).lower() + "/", h_fwd)
+            pats = (h_fwd, h_msys) if h_msys != h_fwd else (h_fwd,)
+            m = re.search(
+                r"(?:" + "|".join(re.escape(p) for p in pats) + r")/state/([a-z0-9][a-z0-9-]*)\.(?:inbox|status|meta)",
+                head, re.IGNORECASE,
+            )
+            if m:
+                pm = re.search(r"/projects/([A-Za-z0-9._-]+)", head)
+                source = {"home": home, "role": "worker", "task": m.group(1),
+                          "project": pm.group(1) if pm else None}
+                break
+            if any(p.lower() in head.lower() for p in pats):
+                source = {"home": home, "role": "first mate", "task": None, "project": None}
+                break
+        if source:
+            self.sources[path] = source
+        return source
+
+    def read_agy_log(self, path, source, since):
+        try:
+            with open(path, "rb") as f:
+                offset = self.offsets.get(path, 0)
+                if os.fstat(f.fileno()).st_size < offset:
+                    offset = 0
+                f.seek(offset)
+                chunk = f.read()
+        except OSError:
+            return
+        end = chunk.rfind(b"\n") + 1
+        self.offsets[path] = offset + end
+        for line in chunk[:end].decode("utf-8", "replace").split("\n"):
+            if '"PLANNER_RESPONSE"' not in line:
+                continue
+            try:
+                record = json.loads(line)
+                if record.get("type") != "PLANNER_RESPONSE":
+                    continue
+                ts = stamp(record["created_at"])
+                if ts < since:
+                    continue
+                counts = (record.get("input_tokens") or 0, record.get("output_tokens") or 0,
+                          record.get("cache_read_tokens") or 0, 0, 0)
+                if not any(counts):
+                    continue
+                model = record.get("model") or "unknown"
+                key = (path, record.get("step_index") if record.get("step_index") is not None else ts)
+                self.calls[key] = (ts, source, model, counts, price(model, *counts))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+
     def scan(self, since):
         for root in self.claude_roots():
             base = os.path.join(glob.escape(root), "projects", "*")
@@ -514,6 +573,12 @@ class Usage:
                 source = self.pi_source(path)
                 if source:
                     self.read_log(path, source, since, pi=True)
+        agy_brain = os.environ.get("AGY_BRAIN_DIR") or os.path.join(USER_HOME, ".gemini", "antigravity-cli", "brain")
+        for path in glob.glob(os.path.join(glob.escape(agy_brain), "*", ".system_generated", "logs", "transcript.jsonl")):
+            if self.fresh(path, since):
+                source = self.agy_source(path)
+                if source:
+                    self.read_agy_log(path, source, since)
 
     def fresh(self, path, since):
         try:

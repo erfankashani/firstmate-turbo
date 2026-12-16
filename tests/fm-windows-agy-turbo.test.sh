@@ -268,6 +268,55 @@ EOF
     "fm-schedule.sh list reports configured schedules cleanly"
 }
 
+# 12: warm-window agy weekly/monthly quota parser (quota-axi + Herdr status bar)
+t_warm_agy_quota_parsing() {
+  local out
+  out=$(ROOT="$ROOT" bash -c '
+    eval "$(sed -n "/^agy_duration_to_epoch()/,/^quota_read_agy()/p" "$ROOT/bin/fm-warm.sh" | sed "\$d")"
+    agy_parse_status_quota "Gemini 4 Hydrogen (High) | ctx 120k | wk \$92.40/\$110 (\$17.60 left, 16%, in 1d4h) | mo \$360/\$440 (\$80 left, 18%, in 12d2h)" 1700000000
+  ' 2>&1)
+  assert_contains "$out" "weekly 84 1700100800" \
+    "agy_parse_status_quota parses weekly used% and reset epoch"
+  assert_contains "$out" "monthly 82 1701044000" \
+    "agy_parse_status_quota parses monthly used% and reset epoch"
+}
+
+# 13: dashboard Usage reader for agy transcripts (first mate + worker)
+t_dashboard_agy_usage() {
+  local h h_fwd brain brain_native ts py out
+  h=$(make_fixture_home "dash-usage")
+  h_fwd=$h
+  if command -v cygpath >/dev/null 2>&1; then h_fwd=$(cygpath -m "$h"); fi
+  brain="$TMP_ROOT/brain-dash"
+  mkdir -p "$brain/fm-cid/.system_generated/logs" "$brain/wk-cid/.system_generated/logs"
+  ts=$(iso_ago 60)
+  printf '{"type":"USER_INPUT","content":"FM_HOME=%s"}\n{"type":"PLANNER_RESPONSE","step_index":1,"created_at":"%s","model":"gemini-4-neon-medium","input_tokens":5000,"output_tokens":400,"cache_read_tokens":20000}\n' "$h_fwd" "$ts" \
+    > "$brain/fm-cid/.system_generated/logs/transcript.jsonl"
+  printf '{"type":"USER_INPUT","content":"%s/state/demo-task.inbox projects/DemoProj"}\n{"type":"PLANNER_RESPONSE","step_index":2,"created_at":"%s","model":"gemini-4-hydrogen-high","input_tokens":8000,"output_tokens":600,"cache_read_tokens":30000}\n' "$h_fwd" "$ts" \
+    > "$brain/wk-cid/.system_generated/logs/transcript.jsonl"
+
+  py=python
+  command -v python >/dev/null 2>&1 && python --version >/dev/null 2>&1 || py=python3
+  brain_native=$brain
+  if command -v cygpath >/dev/null 2>&1; then brain_native=$(cygpath -w "$brain"); fi
+  out=$(AGY_BRAIN_DIR="$brain_native" "$py" - "$ROOT/bin/fm-dashboard.py" "$h" <<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("d", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+u = mod.Usage(mod.Homes(sys.argv[2])).collect()
+rows = u["7d"]["rows"]
+print(json.dumps({"count": len(rows), "roles": sorted(r["role"] for r in rows), "inp": sum(r["inp"] for r in rows), "read": sum(r["read"] for r in rows)}))
+PY
+  )
+  assert_contains "$out" '"count": 2' \
+    "fm-dashboard.py collects both first mate and worker agy transcripts"
+  assert_contains "$out" '"inp": 13000' \
+    "fm-dashboard.py sums agy input_tokens accurately"
+  assert_contains "$out" '"read": 50000' \
+    "fm-dashboard.py sums agy cache_read_tokens accurately"
+}
+
 fm_test_run \
   t_agy_lean_and_permission_mode \
   t_startup_memory_budget \
@@ -276,4 +325,6 @@ fm_test_run \
   t_compact_rules_agy \
   t_warm_window_agy \
   t_short_memory_cache_ttl_window \
-  t_scheduler_and_timer_surface
+  t_scheduler_and_timer_surface \
+  t_warm_agy_quota_parsing \
+  t_dashboard_agy_usage
