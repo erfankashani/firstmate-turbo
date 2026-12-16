@@ -34,12 +34,20 @@ jobs:
           jq --version
           python --version
 
-      - name: Run Windows + AGY Turbo E2E test suite
+      - name: Run Windows + AGY Turbo feature suite
         run: |
           set -eu
+          export PATH="/usr/bin:$PATH"
           bash tests/fm-windows-agy-turbo.test.sh
+
+      - name: Run Windows + AGY full-lifecycle E2E test
+        run: |
+          set -eu
+          export PATH="/usr/bin:$PATH"
+          bash tests/fm-windows-agy-lifecycle-e2e.test.sh
 
       - name: Verify test runner coverage registration
         run: |
           set -eu
+          export PATH="/usr/bin:$PATH"
           bash bin/fm-test-run.sh --check-coverage

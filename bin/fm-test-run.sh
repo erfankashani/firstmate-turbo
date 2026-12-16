@@ -444,7 +444,7 @@ family_for_basename() {
     fm-supervision-host.test.sh|fm-supervision-host-drain.test.sh|\
     fm-supervision-host-hook.test.sh|fm-supervision-host-park.test.sh|\
     fm-host-mirror.test.sh|fm-short-memory.test.sh|fm-short-memory-host.test.sh|\
-    fm-compact-rules.test.sh|fm-windows-agy-turbo.test.sh)
+    fm-compact-rules.test.sh|fm-windows-agy-turbo.test.sh|fm-windows-agy-lifecycle-e2e.test.sh)
       printf '%s\n' afk
       ;;
     fm-bearings-board-render.test.sh|fm-bearings-snapshot.test.sh|fm-contributions.test.sh|\
@@ -1396,6 +1396,7 @@ families_for_changed_path() {
       ;;
     bin/fm-agy-lean.sh|bin/fm-win-env.sh)
       printf '%s\n' __script__:fm-windows-agy-turbo.test.sh
+      printf '%s\n' __script__:fm-windows-agy-lifecycle-e2e.test.sh
       ;;
     bin/fm-dashboard.*)
       printf '%s\n' __script__:fm-dashboard.test.sh

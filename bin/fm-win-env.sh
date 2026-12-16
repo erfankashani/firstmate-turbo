@@ -52,6 +52,16 @@ case "${OSTYPE:-$(uname -s 2>/dev/null || true)}" in
         fi
       done
       [ -z "$_fm_prepend" ] || PATH="$_fm_prepend:$PATH"
+      # On Windows hosts with WSL installed (including GitHub Actions windows-latest),
+      # C:\Windows\System32\bash.exe is the WSL stub and can precede Git Bash on PATH.
+      # Ensure Git Bash's /usr/bin always comes first so `bash`, `find`, and `sort`
+      # resolve to MSYS2/Git Bash rather than System32.
+      if [ -d /usr/bin ]; then
+        case "$(command -v bash 2>/dev/null || true)" in
+          /usr/bin/bash|/usr/bin/bash.exe) ;;
+          *) PATH="/usr/bin:$PATH" ;;
+        esac
+      fi
       export PATH
       _FM_WIN_ENV_APPLIED=1
       unset _fm_win_home _fm_drive _fm_node_env _fm_conda_base _fm_git_root _fm_herdr_bin _fm_agy_bin _fm_az_bin _fm_gh_bin _fm_prepend _fm_d
