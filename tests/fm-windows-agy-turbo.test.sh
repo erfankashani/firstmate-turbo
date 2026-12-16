@@ -333,10 +333,8 @@ t_windows_jq_lf_only_and_hook_guard() {
   assert_equals "NO_TOOL_CALL" "$child_val" \
     "LF-only jq function propagates to child bash subshells"
 
-  set +e
-  printf 'not-json\n' | jq . >/dev/null 2>&1
-  ec=$?
-  set -e
+  ec=0
+  printf 'not-json\n' | jq . >/dev/null 2>&1 || ec=$?
   assert_not_equals "0" "$ec" \
     "LF-only jq wrapper preserves non-zero exit code on invalid JSON"
 
@@ -346,6 +344,71 @@ t_windows_jq_lf_only_and_hook_guard() {
     assert_grep 'fm-win-env.sh' "$ROOT/$s" \
       "hook entrypoint $s sources bin/fm-win-env.sh for Windows PATH and LF-only jq"
   done
+}
+
+# 15: Windows agy hook ancestry fallback when ANTIGRAVITY_LS_ADDRESS is unset
+t_windows_agy_hook_ancestry_fallback() {
+  local out
+  assert_grep 'fm_win_kernel_ancestry_pids' "$ROOT/bin/fm-session-lock-lib.sh" \
+    "fm-session-lock-lib.sh defines Windows kernel ancestry fallback for agy hooks"
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*)
+      out=$(ROOT="$ROOT" env -u ANTIGRAVITY_LS_ADDRESS bash -c '
+        . "$ROOT/bin/fm-win-env.sh"
+        . "$ROOT/bin/fm-session-lock-lib.sh"
+        fm_win_command() { printf "agy\n"; }
+        fm_win_harness_ancestry_pids
+      ' 2>&1)
+      assert_contains "$out" "win:" \
+        "fm_win_harness_ancestry_pids resolves win:<pid> via kernel ancestry when ANTIGRAVITY_LS_ADDRESS is unset"
+      ;;
+  esac
+}
+
+# 16: MSYS2 /clear path-conversion guard in short-memory and herdr backend
+t_short_memory_no_msys_pathconv() {
+  local h shim brain cwd_val ts_warm log_file out
+  assert_grep 'MSYS_NO_PATHCONV=1' "$ROOT/bin/backends/herdr.sh" \
+    "bin/backends/herdr.sh disables MSYS2 path conversion when sending pane text"
+
+  h=$(make_fixture_home "short-memory-clear")
+  shim="$TMP_ROOT/shim-sm-clear"
+  brain="$TMP_ROOT/sm-brain-clear"
+  log_file="$TMP_ROOT/herdr-clear.log"
+  mkdir -p "$shim" "$brain/cid-clear/.system_generated/logs"
+  cat > "$h/config/short-memory" <<'EOF'
+fresh=on
+idle-seconds=2700
+cache-ttl-seconds=3540
+min-context-tokens=100000
+EOF
+  ts_warm=$(iso_ago 3000)
+  printf '{"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"%s"}\n{"type":"PLANNER_RESPONSE","created_at":"%s","input_tokens":150000,"cache_read_tokens":20000}\n' "$ts_warm" "$ts_warm" \
+    > "$brain/cid-clear/.system_generated/logs/transcript.jsonl"
+  cwd_val=$(cd "$h" && (pwd -W 2>/dev/null || pwd))
+  cat > "$shim/herdr" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = agent ] && [ "\$2" = list ]; then
+  printf '{"result":{"agents":[{"agent":"agy","agent_status":"done","cwd":"%s","pane_id":"w2:pCLR"}]}}\n' "$cwd_val"
+  exit 0
+fi
+if [ "\$1" = pane ] && [ "\$2" = run ]; then
+  printf 'NO_PATHCONV=%s ARG_CONV=%s CMD=%s\n' "\${MSYS_NO_PATHCONV:-unset}" "\${MSYS2_ARG_CONV_EXCL:-unset}" "\$4" >> "$log_file"
+  if [ "\$4" != "/clear" ]; then
+    printf 'handoff note\n' > "$h/state/.short-memory-handoff.md"
+  fi
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$shim/herdr"
+
+  FM_SHORT_MEMORY_POLL=0 PATH="$shim:$PATH" FM_HOME="$h" FM_CONFIG_OVERRIDE="$h/config" \
+    FM_STATE_OVERRIDE="$h/state" AGY_BRAIN_DIR="$brain" \
+    bash "$ROOT/bin/fm-short-memory.sh" tick >/dev/null 2>&1 || true
+  out=$(cat "$log_file" 2>/dev/null || true)
+  assert_contains "$out" "NO_PATHCONV=1 ARG_CONV=* CMD=/clear" \
+    "fm-short-memory.sh sends literal /clear with MSYS_NO_PATHCONV=1 and MSYS2_ARG_CONV_EXCL=*"
 }
 
 fm_test_run \
@@ -359,4 +422,6 @@ fm_test_run \
   t_scheduler_and_timer_surface \
   t_warm_agy_quota_parsing \
   t_dashboard_agy_usage \
-  t_windows_jq_lf_only_and_hook_guard
+  t_windows_jq_lf_only_and_hook_guard \
+  t_windows_agy_hook_ancestry_fallback \
+  t_short_memory_no_msys_pathconv

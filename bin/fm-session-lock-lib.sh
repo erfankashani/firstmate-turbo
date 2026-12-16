@@ -319,6 +319,62 @@ fm_win_agy_ls_pid() {
   printf '%s\n' "$winpid"
 }
 
+# Walk Windows kernel ParentProcessId chain from this process up to root.
+# Needed when hooks (e.g. agy SessionStart/Stop) run without ANTIGRAVITY_LS_ADDRESS
+# and MSYS ps stops at PPID=1 across the cmd.exe/bash.exe boundary.
+fm_win_kernel_ancestry_pids() {
+  local py= cand winpid comm
+  for cand in python python3; do
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import ctypes' >/dev/null 2>&1; then
+      py=$cand
+      break
+    fi
+  done
+  [ -n "$py" ] || return 1
+  while IFS= read -r winpid; do
+    case "$winpid" in ''|*[!0-9]*|0) continue ;; esac
+    comm=$(fm_win_command "$winpid") || continue
+    fm_harness_process_matches "$comm" "$comm" || continue
+    printf '%s%s\n' "$FM_WIN_PID_PREFIX" "$winpid"
+    return 0
+  done < <("$py" -c '
+import ctypes, os
+from ctypes import wintypes
+class PE32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.POINTER(wintypes.ULONG)),
+        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260),
+    ]
+k32 = ctypes.windll.kernel32
+snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+if snap in (0, -1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+    raise SystemExit(1)
+pe = PE32W()
+pe.dwSize = ctypes.sizeof(PE32W)
+procs = {}
+try:
+    if k32.Process32FirstW(snap, ctypes.byref(pe)):
+        while True:
+            procs[pe.th32ProcessID] = pe.th32ParentProcessID
+            if not k32.Process32NextW(snap, ctypes.byref(pe)):
+                break
+finally:
+    k32.CloseHandle(snap)
+pid = os.getpid()
+seen = set()
+while pid and pid not in seen and pid in procs:
+    seen.add(pid)
+    ppid = procs[pid]
+    if ppid and ppid != pid:
+        print(ppid)
+    pid = ppid
+' 2>/dev/null | tr -d '\r')
+  return 1
+}
+
 fm_win_harness_ancestry_pids() {
   local var winpid comm
   for var in "${FM_WIN_HARNESS_PID_VARS[@]}"; do
@@ -340,6 +396,7 @@ fm_win_harness_ancestry_pids() {
       return 0
     fi
   fi
+  fm_win_kernel_ancestry_pids && return 0
   return 1
 }
 

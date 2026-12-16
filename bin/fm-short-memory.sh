@@ -194,7 +194,7 @@ reset_agy_session() {  # <pane_id> <transcript>
   rm -f "$NOTE" "$PENDING"
   body="This conversation is about to be cleared to keep main's history short (config/short-memory). Do only this, then reply exactly: handoff written. 1) Record any unfiled promises or captain rulings in data/backlog.md. 2) Write a handoff note of at most 40 lines to $NOTE with what is under way, what you were about to do, and what the captain is waiting on (prefix open promises with 'PROMISE: ')."
   : > "$HANDOFF_TURN"
-  herdr pane run "$pane" "$body" >/dev/null 2>&1 || stop "handoff prompt failed on pane $pane"
+  MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' herdr pane run "$pane" "$body" >/dev/null 2>&1 || stop "handoff prompt failed on pane $pane"
   end=$((SECONDS + ${FM_SHORT_MEMORY_NOTE_WAIT:-600}))
   while :; do
     st=$(agy_pane_status "$pane")
@@ -209,7 +209,7 @@ reset_agy_session() {  # <pane_id> <transcript>
   done
   fm_short_memory_open_items > "$BEFORE" || stop "the open items could not be recorded"
   printf '%s\n' "$transcript" > "$PENDING" || stop "the handoff could not be recorded"
-  herdr pane run "$pane" "/clear" >/dev/null 2>&1 || { rm -f "$PENDING"; stop "/clear failed on pane $pane"; }
+  MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' herdr pane run "$pane" "/clear" >/dev/null 2>&1 || { rm -f "$PENDING"; stop "/clear failed on pane $pane"; }
   cp "$PENDING" "$DONE" 2>/dev/null || true
   rm -f "$HANDOFF_TURN"
   fm_short_memory_log "reset-agy"$'\t'"cleared pane=$pane with $(wc -l < "$BEFORE" | tr -d ' ') open item(s) recorded"
