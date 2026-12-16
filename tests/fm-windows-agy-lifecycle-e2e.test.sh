@@ -143,6 +143,15 @@ exit 0
 EOF
   chmod +x "$shim/herdr"
 
+  # Deterministic fake treehouse CLI shim so Stage 5 teardown works without
+  # requiring treehouse pre-installed on CI runners (e.g. windows-latest).
+  cat > "$shim/treehouse" <<EOF
+#!/usr/bin/env bash
+printf 'TREEHOUSE_CALL: %s\n' "\$*" >> "$herdr_log"
+exit 0
+EOF
+  chmod +x "$shim/treehouse"
+
   # Generate worker brief via real fm-brief.sh
   FM_HOME="$h" FM_DATA_OVERRIDE="$h/data" \
     bash "$ROOT/bin/fm-brief.sh" demo-e2e-task DemoApp --mode direct-PR >/dev/null 2>&1
@@ -286,6 +295,8 @@ EOF
     "Stage 5b: task metadata removed by teardown"
   assert_contains "$(cat "$herdr_log")" "HERDR_CALL: pane close w1:pE2E" \
     "Stage 5b: herdr pane close invoked for worker pane"
+  assert_contains "$(cat "$herdr_log")" "TREEHOUSE_CALL: return" \
+    "Stage 5b: treehouse return invoked for worker worktree"
   assert_contains "$(cat "$h/data/backlog.md")" "- [x] demo-e2e-task" \
     "Stage 5b: backlog entry marked closed by teardown"
 }
