@@ -24,6 +24,8 @@ Find your paths with `git diff --name-only origin/turbo...HEAD`, take the highes
 
 `bin/fm-test-local.sh` lints the changed shell files and runs the related tests one at a time.
 To run chosen tests only, pass their paths: `bin/fm-test-local.sh tests/<name>.test.sh`.
+Preview the selection first with `bin/fm-test-run.sh --list --changed --base origin/turbo`.
+A small change can select dozens of scripts; if it lists more than about ten, pass the paths of the tests that cover your behaviour and report the rest as left for CI.
 It does not run the doc check, so run that too when a level 1 or 2 change edits docs.
 A new doc or skill file also needs its row in `docs/documentation-audiences.json`.
 
