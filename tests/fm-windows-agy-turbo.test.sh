@@ -306,7 +306,7 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 u = mod.Usage(mod.Homes(sys.argv[2])).collect()
 rows = u["7d"]["rows"]
-print(json.dumps({"count": len(rows), "roles": sorted(r["role"] for r in rows), "inp": sum(r["inp"] for r in rows), "read": sum(r["read"] for r in rows)}))
+print(json.dumps({"count": len(rows), "roles": sorted(r["role"] for r in rows), "inp": sum(r["inp"] for r in rows), "read": sum(r["read"] for r in rows), "usd_pos": sum(r["usd"] for r in rows) > 0, "unpriced": sum(r["unpriced"] for r in rows)}))
 PY
   )
   assert_contains "$out" '"count": 2' \
@@ -315,6 +315,10 @@ PY
     "fm-dashboard.py sums agy input_tokens accurately"
   assert_contains "$out" '"read": 50000' \
     "fm-dashboard.py sums agy cache_read_tokens accurately"
+  assert_contains "$out" '"usd_pos": true' \
+    "fm-dashboard.py computes positive USD cost for Gemini 4 models"
+  assert_contains "$out" '"unpriced": 0' \
+    "fm-dashboard.py prices Gemini 4 models with zero unpriced calls"
 }
 
 fm_test_run \

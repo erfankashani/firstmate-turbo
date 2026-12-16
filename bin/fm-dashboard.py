@@ -58,6 +58,15 @@ PRICES = {
     "claude-opus-5": (5, 25, 0.50),
     "claude-sonnet-5-5": (2, 10, 0.10),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
+    "gemini-4-hydrogen-low": (1.50, 7.50, 0.075),
+    "gemini-4-hydrogen-medium": (1.50, 7.50, 0.075),
+    "gemini-4-hydrogen-high": (1.50, 7.50, 0.075),
+    "gemini-4-neon-low": (3.00, 15.00, 0.15),
+    "gemini-4-neon-medium": (3.00, 15.00, 0.15),
+    "gemini-4-neon-high": (3.00, 15.00, 0.15),
+    "gemini-4-carbon-low": (4.00, 20.00, 0.20),
+    "gemini-4-carbon-medium": (4.00, 20.00, 0.20),
+    "gemini-4-carbon-high": (4.00, 20.00, 0.20),
 }
 # Models whose prompts above this many tokens cost this many times more.
 LONG_PROMPT = {"claude-haiku-5-5": (100000, 5)}
@@ -787,7 +796,7 @@ def artifacts(homes, labels):
                 date = time.strftime("%Y-%m-%d", time.localtime(mtime))
             project = fields.get("project") or (home_repo(home, repos.get(task)) if task else None) or "general"
             tags = fields.get("tags") or ([("board" if html else "scout")] if task else [])
-            out.append({"id": "%s/%s" % (labels[home], os.path.relpath(path, os.path.join(home, "data"))),
+            out.append({"id": "%s/%s" % (labels[home], os.path.relpath(path, os.path.join(home, "data")).replace("\\", "/")),
                         "home": labels[home], "kind": "html" if html else "md", "date": date, "mtime": mtime,
                         "title": fields.get("title") or (title[1].strip() if title else os.path.splitext(os.path.basename(path))[0]),
                         "project": project, "tags": tags, "summary": fields.get("summary", ""), "path": real})
