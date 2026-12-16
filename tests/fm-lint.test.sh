@@ -1844,6 +1844,34 @@ SH
   pass "fm-lint.sh passes a clean fixture"
 }
 
+# The memory guard is killed mid-poll when its root finishes; with SIGPIPE
+# ignored, as on GitHub runners, nothing it leaves running may print.
+test_rss_guard_kill_is_silent() {
+  if ! pinned_ready; then
+    pass "SKIP (ShellCheck $REQUIRED not resolved): quiet memory guard check"
+    return
+  fi
+  local tmp out rc=0
+  tmp=$(fm_test_tmproot fm-lint-guard)
+  mkdir -p "$tmp/bin"
+  # A slow ps keeps the guard inside its poll until after the root has exited.
+  cat > "$tmp/bin/ps" <<'SH'
+#!/usr/bin/env bash
+sleep 2
+echo 100
+SH
+  chmod +x "$tmp/bin/ps"
+  cat > "$tmp/bad.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' $1
+SH
+  out=$(trap '' PIPE; PATH="$tmp/bin:$PATH" FM_LINT_REQUIRE_BOUNDS=0 "$LINT" "$tmp/bad.sh" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "guarded lint of a defect must fail"
+  assert_contains "$out" "SC2086" "the guarded root diagnostic was lost"
+  assert_not_contains "$out" "Broken pipe" "the memory guard wrote into the lint output"
+  pass "killing the memory guard mid-poll leaves the lint output untouched"
+}
+
 test_jobs_are_deterministic_and_complete() {
   if ! pinned_ready; then
     pass "SKIP (ShellCheck $REQUIRED not resolved): deterministic bounded jobs check"
@@ -1891,7 +1919,8 @@ SH
   [ "$rc_fail_1" -ne 0 ] && [ "$rc_fail_1" -eq "$rc_fail_2" ] && [ "$rc_fail_2" -eq "$rc_fail_2b" ] \
     || fail "failing jobs=1/jobs=2 exit results differ: $rc_fail_1/$rc_fail_2/$rc_fail_2b"
   [ "$out_fail_1" = "$out_fail_2" ] && [ "$out_fail_2" = "$out_fail_2b" ] \
-    || fail "failing diagnostics are not byte-identical and deterministic across jobs"
+    || fail "failing diagnostics are not byte-identical and deterministic across jobs:
+$(diff <(printf '%s\n' "$out_fail_1") <(printf '%s\n' "$out_fail_2"); diff <(printf '%s\n' "$out_fail_2") <(printf '%s\n' "$out_fail_2b"))"
   assert_contains "$out_fail_1" "SC1007" "the first failing root diagnostic was lost"
   assert_contains "$out_fail_1" "SC2086" "the later failing root diagnostic was lost"
   rc_bad_jobs=0
@@ -2629,6 +2658,7 @@ test_rejects_direct_beads_cli_invocations
 test_rejects_direct_beads_cli_in_explicit_core_path
 test_ignores_ambient_shellcheck_opts
 test_clean_fixture_passes
+test_rss_guard_kill_is_silent
 test_jobs_are_deterministic_and_complete
 test_worker_trees_stop_on_signal
 test_root_deadline_names_the_root_and_reaps_the_tree

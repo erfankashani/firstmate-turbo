@@ -272,7 +272,9 @@ fm_lint_classify_root() {  # <rc> <root-stderr-file>
 fm_lint_rss_guard() {  # <pid> <cap-kib> <flag-file>
   local pid=$1 cap=$2 flag=$3 rss
   while kill -0 "$pid" 2>/dev/null; do
-    rss=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+    # No pipeline: a filter orphaned by the guard's kill prints into the lint output.
+    rss=$(ps -o rss= -p "$pid" 2>/dev/null)
+    rss=${rss//[[:space:]]/}
     case "$rss" in ''|*[!0-9]*) ;; *)
       if [ "$rss" -gt "$cap" ]; then
         : > "$flag"
@@ -316,8 +318,8 @@ fm_lint_exec_root() {  # <path> <stdout-file> <stderr-file> <rss-file> <seconds>
     wait "$FM_LINT_WORKER_RUN_PID" 2>/dev/null || invocation_rc=$?
     FM_LINT_WORKER_RUN_PID=
     if [ -n "$guard_pid" ]; then
-      kill "$guard_pid" 2>/dev/null
-      wait "$guard_pid" 2>/dev/null
+      # Grouped so Bash 3.2 cannot report the killed job between the two.
+      { kill "$guard_pid"; wait "$guard_pid"; } 2>/dev/null
       # 251 is the GHC heap-exhaustion status the memory classifier already maps.
       if [ -e "$guard_flag" ]; then
         invocation_rc=251
