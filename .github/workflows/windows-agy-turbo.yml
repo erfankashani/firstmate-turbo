@@ -25,14 +25,16 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Ensure jq is available on Windows
+      - name: Ensure jq and tasks-axi are available on Windows
         shell: pwsh
         run: |
           if (-not (Get-Command jq -ErrorAction SilentlyContinue)) {
             choco install jq --no-progress --limit-output -y
           }
+          npm install -g tasks-axi
           jq --version
           python --version
+          tasks-axi --version
 
       - name: Run Windows + AGY Turbo feature suite
         run: |
