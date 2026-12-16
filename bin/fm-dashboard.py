@@ -757,10 +757,10 @@ def make_handler(dashboard, hosts):
                 if not found:
                     return self.reply(404, "text/plain", "not found\n")
                 text = read_text(found["path"])
-                if path == "/artifact/raw":  # runs in a sandboxed frame with no network and no dashboard origin
+                if path == "/artifact/raw":  # sandboxed frame, no dashboard origin; network only for jsDelivr styles and scripts
                     return self.reply(200, "text/html", parse_header(text, True)[1],
-                                      "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
-                                      "style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'")
+                                      "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; "
+                                      "style-src 'unsafe-inline' https://cdn.jsdelivr.net; img-src data:; font-src data:; frame-ancestors 'self'")
                 meta = {k: v for k, v in found.items() if k != "path"}
                 return self.reply(200, "application/json", json.dumps(dict(meta, body=parse_header(text, found["kind"] == "html")[1])))
             if path == "/api/ping":
