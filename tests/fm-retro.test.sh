@@ -277,6 +277,31 @@ test_digest_defers_unsettled() {
   pass "retro: the digest reviews only settled work and picks a task up after it settles"
 }
 
+test_digest_compares_supervision_with_all_task_cost() {
+  local out
+  printf 'working [at=%s]: busy\n' "$(($(date +%s) - 600))" > "$MAIN/state/wip.status"
+  python3 -I - "$HOME" "$MAIN" <<'PY'
+import json, os, re, sys, time
+from datetime import datetime, timezone
+home, main = sys.argv[1:]
+ts = datetime.fromtimestamp(time.time() - 600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+for name, folder, first, tokens in (
+        ("mate", re.sub("[^A-Za-z0-9]", "-", os.path.realpath(main)), "hello", 10000000),
+        ("wip", "-x--treehouse-app-wip-app", "read %s/state/wip.inbox" % main, 20000000)):
+    os.makedirs("%s/.claude/projects/%s" % (home, folder), exist_ok=True)
+    with open("%s/.claude/projects/%s/%s.jsonl" % (home, folder, name), "w") as f:
+        for record in ({"type": "user", "content": first},
+                       {"type": "assistant", "timestamp": ts, "requestId": "r" + name, "cwd": "/x/app",
+                        "message": {"id": "m" + name, "model": "claude-opus-5-5", "usage": {"input_tokens": tokens}}}):
+            f.write(json.dumps(record, separators=(",", ":")) + "\n")
+PY
+  out=$(digest --since 1d) || fail "digest failed"
+  rm -rf "$MAIN/state/wip.status" "$HOME"/.claude/projects/*/mate.jsonl "$HOME"/.claude/projects/*/wip.jsonl
+  matches "cost of all tasks, settled or not: \\\$121\.20  first mate cost: \\\$40\.00" "$out" "the summary counts unsettled task cost"
+  lacks "^- \(supervision\)" "$out" "first mate cost under the share of all cost is not flagged"
+  pass "retro: the first mate share is measured against all task cost in the window"
+}
+
 test_disabled_and_moved() {
   local out
   printf 'enabled=no\n' >> "$MAIN/config/schedules/retro"
@@ -295,5 +320,6 @@ test_since_forms_and_watermark
 test_tick_gate
 test_tick_ignores_workers_and_quiet_default
 test_digest_defers_unsettled
+test_digest_compares_supervision_with_all_task_cost
 test_tick_posts_once
 test_disabled_and_moved

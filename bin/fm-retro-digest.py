@@ -194,7 +194,8 @@ def gather(home, since, until):
             tokens=sum(r[1] for r in spent.values()), unpriced=sum(r[2] for r in spent.values()),
             roles={role: r[0] for role, r in spent.items()},
             logs=sorted(logs.get(task, []), key=lambda p: -os.path.getsize(p))[:2])
-    return dict(tasks=tasks, deferred=deferred, items=items, verdicts=verdicts, silent=silent, supervision=supervision, data=data, home=home)
+    return dict(tasks=tasks, deferred=deferred, items=items, verdicts=verdicts, silent=silent, supervision=supervision,
+                task_usd=sum(r[0] for roles in cost.values() for r in roles.values()), data=data, home=home)
 
 
 def holds(items, until):
@@ -234,7 +235,7 @@ def flags(g, until):
     for id_, days, open_ in holds(g["items"], until):
         if days >= HOLD_DAYS:
             add(id_, "ways of working", "captain hold %s for %d days" % ("open" if open_ else "waited", days))
-    spent = sum(t["usd"] for t in tasks.values()) + g["supervision"][0]
+    spent = g["task_usd"] + g["supervision"][0]
     if spent >= SUPERVISION_USD and g["supervision"][0] >= SUPERVISION_SHARE * spent:
         mains = glob.glob(os.path.join(os.path.expanduser("~"), ".claude", "projects", dash.encode_dir(os.path.realpath(g["home"])), "*.jsonl"))
         out.append(("(supervision)", "tokens", "first mate $%.2f of $%.2f (%d%%)" % (g["supervision"][0], spent, 100 * g["supervision"][0] / spent),
@@ -246,7 +247,7 @@ def render(g, since, until):
     tasks = g["tasks"]
     lines = ["# Retro digest", "window: %s to %s" % (clock(since), clock(until)), "home: %s" % g["home"], ""]
     lines += ["## Summary",
-              "tasks: %d  worker and review cost: $%.2f  first mate cost: $%.2f" % (len(tasks), sum(t["usd"] for t in tasks.values()), g["supervision"][0]),
+              "settled tasks: %d  worker and review cost of all tasks, settled or not: $%.2f  first mate cost: $%.2f" % (len(tasks), g["task_usd"], g["supervision"][0]),
               "wakes handled: %d (%d silent)  by verdict: %s" % (sum(g["verdicts"].values()), g["silent"],
                                                                  ", ".join("%s %d" % kv for kv in g["verdicts"].most_common()) or "none"),
               "", "## Tasks (id kind repo state active runs/rounds sessions wakes events cost model)"]
