@@ -58,6 +58,15 @@ PRICES = {
     "claude-opus-5": (5, 25, 0.50),
     "claude-sonnet-5-5": (2, 10, 0.10),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
+    "gemini-4-hydrogen-low": (1.50, 7.50, 0.075),
+    "gemini-4-hydrogen-medium": (1.50, 7.50, 0.075),
+    "gemini-4-hydrogen-high": (1.50, 7.50, 0.075),
+    "gemini-4-neon-low": (3.00, 15.00, 0.15),
+    "gemini-4-neon-medium": (3.00, 15.00, 0.15),
+    "gemini-4-neon-high": (3.00, 15.00, 0.15),
+    "gemini-4-carbon-low": (4.00, 20.00, 0.20),
+    "gemini-4-carbon-medium": (4.00, 20.00, 0.20),
+    "gemini-4-carbon-high": (4.00, 20.00, 0.20),
 }
 # Models whose prompts above this many tokens cost this many times more.
 LONG_PROMPT = {"claude-haiku-5-5": (100000, 5)}
@@ -497,6 +506,65 @@ class Usage:
             usd = logged
         self.calls[key] = (ts, source, message.get("model") or "unknown", counts, usd)
 
+    def agy_source(self, path):
+        if path in self.sources:
+            return self.sources[path]
+        head = read_text(path, head=65536).replace("\\", "/")
+        if not head:
+            return None
+        source = None
+        for home in sorted(self.known, key=len, reverse=True):
+            h_fwd = home.replace("\\", "/")
+            h_msys = re.sub(r"^([A-Za-z]):/", lambda m: "/" + m.group(1).lower() + "/", h_fwd)
+            pats = (h_fwd, h_msys) if h_msys != h_fwd else (h_fwd,)
+            m = re.search(
+                r"(?:" + "|".join(re.escape(p) for p in pats) + r")/state/([a-z0-9][a-z0-9-]*)\.(?:inbox|status|meta)",
+                head, re.IGNORECASE,
+            )
+            if m:
+                pm = re.search(r"/projects/([A-Za-z0-9._-]+)", head)
+                source = {"home": home, "role": "worker", "task": m.group(1),
+                          "project": pm.group(1) if pm else None}
+                break
+            if any(p.lower() in head.lower() for p in pats):
+                source = {"home": home, "role": "first mate", "task": None, "project": None}
+                break
+        if source:
+            self.sources[path] = source
+        return source
+
+    def read_agy_log(self, path, source, since):
+        try:
+            with open(path, "rb") as f:
+                offset = self.offsets.get(path, 0)
+                if os.fstat(f.fileno()).st_size < offset:
+                    offset = 0
+                f.seek(offset)
+                chunk = f.read()
+        except OSError:
+            return
+        end = chunk.rfind(b"\n") + 1
+        self.offsets[path] = offset + end
+        for line in chunk[:end].decode("utf-8", "replace").split("\n"):
+            if '"PLANNER_RESPONSE"' not in line:
+                continue
+            try:
+                record = json.loads(line)
+                if record.get("type") != "PLANNER_RESPONSE":
+                    continue
+                ts = stamp(record["created_at"])
+                if ts < since:
+                    continue
+                counts = (record.get("input_tokens") or 0, record.get("output_tokens") or 0,
+                          record.get("cache_read_tokens") or 0, 0, 0)
+                if not any(counts):
+                    continue
+                model = record.get("model") or "unknown"
+                key = (path, record.get("step_index") if record.get("step_index") is not None else ts)
+                self.calls[key] = (ts, source, model, counts, price(model, *counts))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+
     def scan(self, since):
         for root in self.claude_roots():
             base = os.path.join(glob.escape(root), "projects", "*")
@@ -514,6 +582,12 @@ class Usage:
                 source = self.pi_source(path)
                 if source:
                     self.read_log(path, source, since, pi=True)
+        agy_brain = os.environ.get("AGY_BRAIN_DIR") or os.path.join(USER_HOME, ".gemini", "antigravity-cli", "brain")
+        for path in glob.glob(os.path.join(glob.escape(agy_brain), "*", ".system_generated", "logs", "transcript.jsonl")):
+            if self.fresh(path, since):
+                source = self.agy_source(path)
+                if source:
+                    self.read_agy_log(path, source, since)
 
     def fresh(self, path, since):
         try:
@@ -722,7 +796,7 @@ def artifacts(homes, labels):
                 date = time.strftime("%Y-%m-%d", time.localtime(mtime))
             project = fields.get("project") or (home_repo(home, repos.get(task)) if task else None) or "general"
             tags = fields.get("tags") or ([("board" if html else "scout")] if task else [])
-            out.append({"id": "%s/%s" % (labels[home], os.path.relpath(path, os.path.join(home, "data"))),
+            out.append({"id": "%s/%s" % (labels[home], os.path.relpath(path, os.path.join(home, "data")).replace("\\", "/")),
                         "home": labels[home], "kind": "html" if html else "md", "date": date, "mtime": mtime,
                         "title": fields.get("title") or (title[1].strip() if title else os.path.splitext(os.path.basename(path))[0]),
                         "project": project, "tags": tags, "summary": fields.get("summary", ""), "path": real})
@@ -810,10 +884,10 @@ def make_handler(dashboard, hosts):
                 if not found:
                     return self.reply(404, "text/plain", "not found\n")
                 text = read_text(found["path"])
-                if path == "/artifact/raw":  # runs in a sandboxed frame with no network and no dashboard origin
+                if path == "/artifact/raw":  # sandboxed frame, no dashboard origin; network only for jsDelivr styles and scripts
                     return self.reply(200, "text/html", parse_header(text, True)[1],
-                                      "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
-                                      "style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'")
+                                      "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; "
+                                      "style-src 'unsafe-inline' https://cdn.jsdelivr.net; img-src data:; font-src data:; frame-ancestors 'self'")
                 meta = {k: v for k, v in found.items() if k != "path"}
                 return self.reply(200, "application/json", json.dumps(dict(meta, body=parse_header(text, found["kind"] == "html")[1])))
             if path == "/api/ping":

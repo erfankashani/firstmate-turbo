@@ -49,6 +49,8 @@ die() { echo "fm-retro: $*" >&2; exit 1; }
 usage() { sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-win-env.sh
+[ ! -f "$SCRIPT_DIR/fm-win-env.sh" ] || . "$SCRIPT_DIR/fm-win-env.sh"
 [ -n "${FM_HOME:-}" ] || { case "${1:-}" in -h|--help) ;; *) die "set FM_HOME" ;; esac; }
 STATE=${FM_STATE_OVERRIDE:-${FM_HOME:-}/state}
 # A launchd-style PATH lacks the user tool directories quota-axi needs.
@@ -56,6 +58,10 @@ PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
 CONFIG=${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/schedules/retro
 DONE_LOG=$STATE/retro.done
 POSTED_LOG=$STATE/retro.posted
+PY=python3
+if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import sys' >/dev/null 2>&1; then
+  PY=python
+fi
 # shellcheck source=bin/fm-short-memory-lib.sh
 . "$SCRIPT_DIR/fm-short-memory-lib.sh"
 
@@ -71,11 +77,12 @@ config_value() {
 
 logged() { grep -qs "^$1 $2 " "$POSTED_LOG" "$DONE_LOG"; }
 
-# Minutes since the last real message in main's Claude session log, or empty when
-# there is none. Main's log is the newest one not written by a headless (sdk-cli)
-# session; a log with no real message falls back to its own mtime.
+# Minutes since the last real message in main's session log (Claude or agy), or
+# empty when there is none. For Claude, main's log is the newest one not written
+# by a headless (sdk-cli) session; for agy, it falls back to the newest CLI
+# transcript mtime under ~/.gemini/antigravity-cli/brain.
 chat_idle_minutes() {
-  local dir f log='' at
+  local dir f log='' at agy_dir agy_latest='' mtime
   dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(cd "$FM_HOME" && pwd -P | sed 's/[^A-Za-z0-9]/-/g')
   # shellcheck disable=SC2012 # session logs are plain uuid names; newest by mtime
   while IFS= read -r f; do
@@ -84,13 +91,30 @@ chat_idle_minutes() {
     log=$f
     break
   done < <(ls -t "$dir"/*.jsonl 2>/dev/null)
-  [ -n "$log" ] || return 0
-  at=$(fm_short_memory_last_real_message "$log")
-  echo $(( ($(date +%s) - ${at:-$(stat -f %m "$log" 2>/dev/null || stat -c %Y "$log")}) / 60 ))
+  if [ -n "$log" ]; then
+    at=$(fm_short_memory_last_real_message "$log")
+    if [ -z "$at" ]; then
+      at=$(stat -c %Y "$log" 2>/dev/null || stat -f %m "$log" 2>/dev/null || true)
+    fi
+    [ -n "$at" ] && echo $(( ($(date +%s) - at) / 60 ))
+    return 0
+  fi
+  agy_dir=${AGY_BRAIN_DIR:-$HOME/.gemini/antigravity-cli/brain}
+  if [ -d "$agy_dir" ]; then
+    # shellcheck disable=SC2012 # conversation dirs are plain uuid names; newest transcript by mtime
+    agy_latest=$(ls -t "$agy_dir"/*/.system_generated/logs/transcript.jsonl 2>/dev/null | head -n 1 || true)
+    if [ -n "$agy_latest" ]; then
+      mtime=$(stat -c %Y "$agy_latest" 2>/dev/null || stat -f %m "$agy_latest" 2>/dev/null || true)
+      if [ -n "$mtime" ]; then
+        echo $(( ($(date +%s) - mtime) / 60 ))
+      fi
+    fi
+  fi
 }
 
 cmd_tick() {
-  local explain=0 dry=0 today week weekly_day quiet_min max_pct idle usage w5 w7 text
+  local explain=0 dry=0 today week weekly_day quiet_min max_pct req_signals idle usage w5 w7 quota_note text
+  local mark since sig_line sig_tasks sig_wakes sig_reports
   while [ $# -gt 0 ]; do
     case "$1" in
       --explain) explain=1 ;;
@@ -105,33 +129,52 @@ cmd_tick() {
   quiet_min=$(config_value quiet_minutes 15)
   max_pct=$(config_value max_used_percent 80)
   weekly_day=$(config_value weekly_day Mon)
+  req_signals=$(config_value require_signals no)
   case "$quiet_min$max_pct" in *[!0-9]*|'') die "config/schedules/retro: quiet_minutes and max_used_percent must be whole numbers" ;; esac
+  case "$req_signals" in yes|no) ;; *) die "config/schedules/retro: require_signals must be yes or no" ;; esac
   today=$(date +%Y-%m-%d)
   week=$(date +%G-W%V)
   logged daily "$today" && skip "a daily retro is already posted or done for $today"
   idle=$(chat_idle_minutes)
   [ -z "$idle" ] || [ "$idle" -ge "$quiet_min" ] || [ "$quiet_min" = 0 ] || skip "busy: main session active $idle min ago (quiet needs $quiet_min)"
-  usage=$(bash "$SCRIPT_DIR/fm-usage-warner.sh" read 2>&1) || skip "quota unreadable: $usage"
-  w5=$(printf '%s\n' "$usage" | awk -F'\t' '$1 == "five_hour" { print $2 }')
-  w7=$(printf '%s\n' "$usage" | awk -F'\t' '$1 == "seven_day" { print $2 }')
-  [ -n "$w5" ] && [ -n "$w7" ] || skip "quota unreadable: no five_hour and seven_day window in the read"
-  awk -v a="$w5" -v b="$w7" -v m="$max_pct" 'BEGIN { exit !(a <= m && b <= m) }' ||
-    skip "usage over $max_pct%: five_hour $w5%, seven_day $w7%"
+  if [ "$max_pct" = 0 ]; then
+    quota_note="quota check off"
+  else
+    usage=$(bash "$SCRIPT_DIR/fm-usage-warner.sh" read 2>&1) || skip "quota unreadable: $usage"
+    w5=$(printf '%s\n' "$usage" | awk -F'\t' '$1 == "five_hour" { print $2 }')
+    w7=$(printf '%s\n' "$usage" | awk -F'\t' '$1 == "seven_day" { print $2 }')
+    [ -n "$w5" ] && [ -n "$w7" ] || skip "quota unreadable: no five_hour and seven_day window in the read"
+    awk -v a="$w5" -v b="$w7" -v m="$max_pct" 'BEGIN { exit !(a <= m && b <= m) }' ||
+      skip "usage over $max_pct%: five_hour $w5%, seven_day $w7%"
+    quota_note="five_hour $w5%, seven_day $w7%"
+  fi
   text="Retro due: load the retro skill and dispatch the daily retro for $today (window since the last completed retro)."
   if [ "$(LC_ALL=C date +%a)" = "$weekly_day" ] && ! logged weekly "$week"; then
     text="$text Also dispatch the weekly recap for $week."
   else
     week=
   fi
+  if [ "$req_signals" = yes ] && [ -z "$week" ]; then
+    mark=$(watermark)
+    since=${mark:-24h}
+    sig_line=$("$PY" "$SCRIPT_DIR/fm-retro-digest.py" --since "$since" --signal-summary 2>/dev/null || true)
+    sig_tasks=$(printf '%s' "$sig_line" | sed -n 's/.*tasks=\([0-9]*\).*/\1/p')
+    sig_wakes=$(printf '%s' "$sig_line" | sed -n 's/.*wakes=\([0-9]*\).*/\1/p')
+    sig_reports=$(printf '%s' "$sig_line" | sed -n 's/.*reports=\([0-9]*\).*/\1/p')
+    if [ "${sig_tasks:-0}" = 0 ] && [ "${sig_wakes:-0}" = 0 ] && [ "${sig_reports:-0}" = 0 ]; then
+      [ "$explain" = 0 ] || echo "decision: noop - no new work or signals since $since; no retro artifact written"
+      exit 0
+    fi
+  fi
   if [ "$dry" = 1 ]; then
-    [ "$explain" = 0 ] || echo "decision: post (dry run, nothing posted) - quiet, five_hour $w5%, seven_day $w7% - $text"
+    [ "$explain" = 0 ] || echo "decision: post (dry run, nothing posted) - quiet, $quota_note - $text"
     exit 0
   fi
   bash "$SCRIPT_DIR/fm-inbox.sh" note --request-id "retro-$today" -- "$text" >/dev/null
   mkdir -p "$STATE"
   printf 'daily %s %s\n' "$today" "$(date +%s)" >> "$POSTED_LOG"
   [ -z "$week" ] || printf 'weekly %s %s\n' "$week" "$(date +%s)" >> "$POSTED_LOG"
-  [ "$explain" = 0 ] || echo "decision: post - quiet, five_hour $w5%, seven_day $w7% - $text"
+  [ "$explain" = 0 ] || echo "decision: post - quiet, $quota_note - $text"
 }
 
 cmd_digest() {
@@ -147,7 +190,7 @@ cmd_digest() {
     mark=$(watermark)
     if [ "$weekly" = 1 ]; then since=7d; else since=${mark:-24h}; fi
   fi
-  exec python3 "$SCRIPT_DIR/fm-retro-digest.py" --since "$since"
+  exec "$PY" "$SCRIPT_DIR/fm-retro-digest.py" --since "$since"
 }
 
 cmd_complete() {

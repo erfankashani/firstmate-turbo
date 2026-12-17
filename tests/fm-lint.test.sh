@@ -223,6 +223,37 @@ test_local_rss_cap_splits_across_jobs_and_honors_override() {
   pass "fm-lint.sh local RSS cap is RAM-derived, per job, and overridable"
 }
 
+test_local_memory_trip_is_skipped_but_fails_under_required_bounds() {
+  local tmp fakebin out
+  tmp=$(fm_test_tmproot fm-lint-rss-skip)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_memory "$fakebin" 17179869184 5000000
+  printf '#!/usr/bin/env bash\nprintf "5000000\\n"\n' > "$fakebin/ps"
+  # Exits 251 (heap exhaustion) under required bounds, else lingers for the guard.
+  cat > "$fakebin/shellcheck" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then
+  printf 'ShellCheck - shell script analysis tool\nversion: 0.11.0\n'
+  exit 0
+fi
+[ "${FM_LINT_REQUIRE_BOUNDS:-0}" != 1 ] || exit 251
+for _ in $(seq 30); do sleep 0.1; done
+SH
+  chmod +x "$fakebin/shellcheck"
+  out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=2 FM_LINT_REQUIRE_BOUNDS=0 FM_LINT_GUARD_POLL=0.05 \
+    "$LINT" bin/fm-install-shellcheck.sh 2>&1) || fail "a local memory trip failed lint"$'\n'"$out"
+  assert_contains "$out" "SKIPPED bin/fm-install-shellcheck.sh: left for GitHub CI, exceeds this host's lint memory cap" \
+    "the skip was not reported"
+  out=$(PATH="$fakebin:$PATH" FM_LINT_REQUIRE_BOUNDS=1 "$LINT" bin/fm-install-shellcheck.sh 2>&1) \
+    && fail "a memory trip passed under required bounds"$'\n'"$out"
+  # A host without ulimit -v (macOS) refuses required bounds before linting.
+  if ( ulimit -v 65536 ) 2>/dev/null; then
+    assert_contains "$out" "reason=memory" "required bounds lost the memory reason"
+  fi
+  assert_not_contains "$out" "SKIPPED" "required bounds skipped a root"
+  pass "fm-lint.sh skips a local memory trip and fails it under required bounds"
+}
+
 test_local_rss_guard_leaves_a_light_root_alone() {
   local tmp fakebin log out
   tmp=$(fm_test_tmproot fm-lint-rss-light)
@@ -1813,6 +1844,34 @@ SH
   pass "fm-lint.sh passes a clean fixture"
 }
 
+# The memory guard is killed mid-poll when its root finishes; with SIGPIPE
+# ignored, as on GitHub runners, nothing it leaves running may print.
+test_rss_guard_kill_is_silent() {
+  if ! pinned_ready; then
+    pass "SKIP (ShellCheck $REQUIRED not resolved): quiet memory guard check"
+    return
+  fi
+  local tmp out rc=0
+  tmp=$(fm_test_tmproot fm-lint-guard)
+  mkdir -p "$tmp/bin"
+  # A slow ps keeps the guard inside its poll until after the root has exited.
+  cat > "$tmp/bin/ps" <<'SH'
+#!/usr/bin/env bash
+sleep 2
+echo 100
+SH
+  chmod +x "$tmp/bin/ps"
+  cat > "$tmp/bad.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' $1
+SH
+  out=$(trap '' PIPE; PATH="$tmp/bin:$PATH" FM_LINT_REQUIRE_BOUNDS=0 "$LINT" "$tmp/bad.sh" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "guarded lint of a defect must fail"
+  assert_contains "$out" "SC2086" "the guarded root diagnostic was lost"
+  assert_not_contains "$out" "Broken pipe" "the memory guard wrote into the lint output"
+  pass "killing the memory guard mid-poll leaves the lint output untouched"
+}
+
 test_jobs_are_deterministic_and_complete() {
   if ! pinned_ready; then
     pass "SKIP (ShellCheck $REQUIRED not resolved): deterministic bounded jobs check"
@@ -1860,7 +1919,8 @@ SH
   [ "$rc_fail_1" -ne 0 ] && [ "$rc_fail_1" -eq "$rc_fail_2" ] && [ "$rc_fail_2" -eq "$rc_fail_2b" ] \
     || fail "failing jobs=1/jobs=2 exit results differ: $rc_fail_1/$rc_fail_2/$rc_fail_2b"
   [ "$out_fail_1" = "$out_fail_2" ] && [ "$out_fail_2" = "$out_fail_2b" ] \
-    || fail "failing diagnostics are not byte-identical and deterministic across jobs"
+    || fail "failing diagnostics are not byte-identical and deterministic across jobs:
+$(diff <(printf '%s\n' "$out_fail_1") <(printf '%s\n' "$out_fail_2"); diff <(printf '%s\n' "$out_fail_2") <(printf '%s\n' "$out_fail_2b"))"
   assert_contains "$out_fail_1" "SC1007" "the first failing root diagnostic was lost"
   assert_contains "$out_fail_1" "SC2086" "the later failing root diagnostic was lost"
   rc_bad_jobs=0
@@ -2285,8 +2345,10 @@ test_memory_evidence_outranks_findings_and_signal_reasons() {
             || fail "$name was classified '$reason', expected findings (bounded=$bounded)"$'\n'"$out"
           ;;
         *)
-          [ "$reason" = memory ] \
-            || fail "$name was classified '$reason', expected memory (bounded=$bounded)"$'\n'"$out"
+          expected=memory
+          [ "$bounded" = 1 ] || expected=memory-skipped
+          [ "$reason" = "$expected" ] \
+            || fail "$name was classified '$reason', expected $expected (bounded=$bounded)"$'\n'"$out"
           ;;
       esac
     done
@@ -2596,6 +2658,7 @@ test_rejects_direct_beads_cli_invocations
 test_rejects_direct_beads_cli_in_explicit_core_path
 test_ignores_ambient_shellcheck_opts
 test_clean_fixture_passes
+test_rss_guard_kill_is_silent
 test_jobs_are_deterministic_and_complete
 test_worker_trees_stop_on_signal
 test_root_deadline_names_the_root_and_reaps_the_tree
@@ -2637,5 +2700,6 @@ test_local_exclusion_list_covers_every_no_external_sources_code
 test_local_rss_guard_stops_a_heavy_root_and_falls_back
 test_local_rss_cap_splits_across_jobs_and_honors_override
 test_local_rss_guard_leaves_a_light_root_alone
+test_local_memory_trip_is_skipped_but_fails_under_required_bounds
 test_local_base_is_the_default_branch
 test_local_run_does_not_upgrade_for_a_sourced_helper

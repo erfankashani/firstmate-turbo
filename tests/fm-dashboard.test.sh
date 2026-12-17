@@ -349,6 +349,8 @@ test_artifacts() {
   raw=$(curl -fsS --noproxy '*' -D - "$URL/artifact/raw?id=main/artifacts/board.html")
   assert_contains "$raw" "<p>board</p>" "the HTML artifact is served without its header"
   assert_contains "$raw" "sandbox allow-scripts" "the HTML artifact is sandboxed"
+  assert_contains "$raw" "script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline' https://cdn.jsdelivr.net;" \
+    "the artifact frame may load jsDelivr scripts and styles"
   case "$raw" in *artifact*title*) fail "the header comment leaked into the page" ;; esac
   for id in "main/artifacts/leak.md" "main/../state/ship-task.meta" "../state/ship-task.meta" "main/artifacts" "" "$MAIN/state/ship-task.meta"; do
     for path in api/artifact artifact/raw; do

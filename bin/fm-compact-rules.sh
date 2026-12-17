@@ -38,6 +38,8 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/fm-win-env.sh
+[ ! -f "$SCRIPT_DIR/fm-win-env.sh" ] || . "$SCRIPT_DIR/fm-win-env.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -307,12 +309,59 @@ report() {
   jq -r '.time as $t | (.lost // [] | .[] | "lost  \($t)  \(.)"), (.added // [] | .[] | "added \($t)  \(.)")' "$LOG" | tr '\t' ' '
 }
 
+parse_window_tokens() {  # <e.g. 300K | 1M | 300000>
+  local raw=${1:-} num
+  case "$raw" in
+    *[Kk]) num=${raw%[Kk]}; case "$num" in ''|*[!0-9]*) return 1 ;; esac; echo $((num * 1000)) ;;
+    *[Mm]) num=${raw%[Mm]}; case "$num" in ''|*[!0-9]*) return 1 ;; esac; echo $((num * 1000000)) ;;
+    ''|*[!0-9]*) return 1 ;;
+    *) echo "$raw" ;;
+  esac
+}
+
+agy_stow_note() {  # <agy stop hook payload>
+  local cid agy_dir transcript tokens win_raw window point
+  enabled || return 0
+  cid=$(printf '%s' "$1" | jq -r '.conversationId // empty' 2>/dev/null | tr -d '\r' || true)
+  [ -n "$cid" ] || return 0
+  [ ! -f "$NOTED" ] || [ "$(cat "$NOTED" 2>/dev/null || true)" != "$cid" ] || return 0
+  agy_dir=${AGY_BRAIN_DIR:-$HOME/.gemini/antigravity-cli/brain}
+  transcript="$agy_dir/$cid/.system_generated/logs/transcript.jsonl"
+  [ -r "$transcript" ] || return 0
+  tokens=$(tail -n 200 "$transcript" 2>/dev/null | jq -R -r 'fromjson? | select(.type == "PLANNER_RESPONSE" and (.input_tokens != null or .cache_read_tokens != null)) | ((.input_tokens // 0) + (.cache_read_tokens // 0))' 2>/dev/null | tr -d '\r' | tail -n 1)
+  case "$tokens" in ''|*[!0-9]*) return 0 ;; esac
+  win_raw=${AGY_CLI_AUTO_COMPACT_OVERRIDE:-}
+  if [ -z "$win_raw" ] && [ -f "$CONFIG/agy-lean" ]; then
+    win_raw=$(sed -n 's/^[[:space:]]*window[[:space:]]*=[[:space:]]*\([0-9A-Za-z]*\).*/\1/p' "$CONFIG/agy-lean" | tail -n 1 || true)
+  fi
+  window=$(parse_window_tokens "${win_raw:-300K}") || return 0
+  point=$((window - FM_COMPACT_BUFFER))
+  [ "$point" -gt "$FM_COMPACT_STOW_MARGIN" ] || return 0
+  [ "$tokens" -ge $((point - FM_COMPACT_STOW_MARGIN)) ] || return 0
+  mkdir -p "$STATE" 2>/dev/null || true
+  printf '%s\n' "$cid" > "$NOTED"
+  jq -nc --arg reason "fm-compact-rules: context is $tokens tokens and auto-compaction fires near $point (${window} window). Suggest /stow to the captain before continuing." \
+    '{decision:"continue",reason:$reason}'
+}
+
 case "$#:${1:-}" in
   1:worker-precompact)
     worker_instructions "$(jq -r '.transcript_path // "(path not reported)"' 2>/dev/null)"
     exit 0
     ;;
   1:worker-rules) worker_rules ;;
+  1:agy-instructions)
+    enabled || exit 0
+    instructions "(active agy transcript)"
+    exit 0
+    ;;
+  1:agy-stop)
+    enabled || exit 0
+    command -v jq >/dev/null 2>&1 || exit 0
+    payload=$(cat 2>/dev/null || true)
+    agy_stow_note "$payload"
+    exit 0
+    ;;
   1:precompact | 1:postcompact | 1:stop)
     [ -z "${GROK_AGENT:-}${GROK_HOOK_EVENT:-}" ] || exit 0
     enabled || exit 0
@@ -333,5 +382,5 @@ case "$#:${1:-}" in
     exit 0
     ;;
   1:report) report ;;
-  *) echo "usage: fm-compact-rules.sh precompact|postcompact|stop|fill|report|worker-precompact|worker-rules" >&2; exit 2 ;;
+  *) echo "usage: fm-compact-rules.sh precompact|postcompact|stop|agy-stop|agy-instructions|fill|report|worker-precompact|worker-rules" >&2; exit 2 ;;
 esac

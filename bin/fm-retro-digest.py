@@ -293,13 +293,27 @@ def when(text):
     raise argparse.ArgumentTypeError("not an epoch, Nh, Nd or YYYY-MM-DD: " + text)
 
 
+def signal_summary(g, since, until):
+    reports = [os.path.join(g["data"], i, "report.md") for i in g["items"]]
+    report_count = sum(1 for p in reports if os.path.exists(p) and since <= os.path.getmtime(p) <= until)
+    flagged_tasks = len({task for task, _, _, _ in flags(g, until)})
+    return "tasks=%d wakes=%d reports=%d flags=%d\n" % (
+        len(g["tasks"]), sum(g["verdicts"].values()), report_count, flagged_tasks,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description="Print the retro digest for a window.")
     parser.add_argument("--since", type=when, required=True, help="window start: epoch, Nh, Nd or YYYY-MM-DD")
     parser.add_argument("--until", type=when, default=time.time(), help="window end, same forms")
+    parser.add_argument("--signal-summary", action="store_true", help="print one-line signal counts instead of the full digest")
     args = parser.parse_args()
     home = os.environ.get("FM_HOME") or dash.ROOT
-    sys.stdout.write(render(gather(home, args.since, args.until), args.since, args.until))
+    gathered = gather(home, args.since, args.until)
+    if args.signal_summary:
+        sys.stdout.write(signal_summary(gathered, args.since, args.until))
+    else:
+        sys.stdout.write(render(gathered, args.since, args.until))
 
 
 if __name__ == "__main__":

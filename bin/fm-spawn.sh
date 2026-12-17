@@ -8061,6 +8061,15 @@ abacusai)
 agy)
   LAUNCH=${LAUNCH//__AGYBIN__/"$(shell_quote "$AGY_BIN")"}
   LAUNCH=${LAUNCH//__AGYPERMFLAG__/"$AGY_PERM_FLAG"}
+  agy_win=
+  if [ "$AGY_LEAN" = 1 ] && [ -f "$CONFIG/agy-lean" ]; then
+    agy_win=$(sed -n 's/^[[:space:]]*window[[:space:]]*=[[:space:]]*\([0-9A-Za-z]*\).*/\1/p' "$CONFIG/agy-lean" | tail -n 1 || true)
+  fi
+  if [ "$WORKER_COMPACT" = 1 ] && [ -f "$CONFIG/worker-compact-rules" ]; then
+    w_win=$(sed -n 's/^[[:space:]]*window[[:space:]]*=[[:space:]]*\([0-9A-Za-z]*\).*/\1/p' "$CONFIG/worker-compact-rules" | tail -n 1 || true)
+    [ -z "$w_win" ] || agy_win=$w_win
+  fi
+  [ -z "$agy_win" ] || LAUNCH="AGY_CLI_AUTO_COMPACT_OVERRIDE=$(shell_quote "$agy_win") $LAUNCH"
   ;;
 opencode)
   # The resolved absolute path probed for the version gate above, so the pane

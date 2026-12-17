@@ -85,12 +85,12 @@ command -v jq >/dev/null 2>&1 || allow_stop
 
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || allow_stop
 
-TERM_REASON=$(printf '%s' "$PAYLOAD" | jq -r '.terminationReason // empty' 2>/dev/null || true)
+TERM_REASON=$(printf '%s' "$PAYLOAD" | jq -r '.terminationReason // empty' 2>/dev/null | tr -d '\r' || true)
 if [ -n "$TERM_REASON" ] && [ "$TERM_REASON" != "NO_TOOL_CALL" ]; then
   allow_stop
 fi
 
-EXEC_NUM=$(printf '%s' "$PAYLOAD" | jq -r 'if (.executionNum | type) == "number" then (.executionNum | floor | tostring) else "" end' 2>/dev/null || true)
+EXEC_NUM=$(printf '%s' "$PAYLOAD" | jq -r 'if (.executionNum | type) == "number" then (.executionNum | floor | tostring) else "" end' 2>/dev/null | tr -d '\r' || true)
 
 if ! fm_session_lock_owned_by_self "$STATE"; then
   LOCK_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
@@ -109,6 +109,16 @@ if [ -n "$EXEC_NUM" ] && [ "$EXEC_NUM" -ge "$LOOP_CEILING" ]; then
   [ "$EXEC_NUM" -eq "$LOOP_CEILING" ] || allow_stop
   fm_supervision_needed "$STATE" "$GRACE" || allow_stop
   continue_turn "FIRSTMATE SUPERVISION FOLLOW-UP CEILING REACHED - this session has taken $EXEC_NUM consecutive hook-driven turns, so automatic wake delivery stops here to bound the loop. Queued wakes stay durable: run bin/fm-wake-drain.sh, handle them, and run its exact WAKE_ACK_REQUIRED command. Supervision resumes automatically at the next turn end after the captain's next message."
+fi
+
+# config/compact-rules: once per session, remind main to suggest /stow before
+# agy auto-compaction fires.
+if [ -f "$CONFIG/compact-rules" ] && [ -x "$SCRIPT_DIR/fm-compact-rules.sh" ]; then
+  COMPACT_OUT=$(printf '%s' "$PAYLOAD" | "$SCRIPT_DIR/fm-compact-rules.sh" agy-stop 2>/dev/null || true)
+  if [ -n "$COMPACT_OUT" ]; then
+    printf '%s\n' "$COMPACT_OUT"
+    exit 0
+  fi
 fi
 
 if ! fm_supervision_needed "$STATE" "$GRACE"; then
@@ -242,6 +252,16 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
 done
 
 # The need may have vanished while parked: nothing left to supervise.
+# config/compact-rules: once per session, remind main to suggest /stow before
+# agy auto-compaction fires.
+if [ -f "$CONFIG/compact-rules" ] && [ -x "$SCRIPT_DIR/fm-compact-rules.sh" ]; then
+  COMPACT_OUT=$(printf '%s' "$PAYLOAD" | "$SCRIPT_DIR/fm-compact-rules.sh" agy-stop 2>/dev/null || true)
+  if [ -n "$COMPACT_OUT" ]; then
+    printf '%s\n' "$COMPACT_OUT"
+    exit 0
+  fi
+fi
+
 if ! fm_supervision_needed "$STATE" "$GRACE"; then
   rm -f "$STATE/.turnend-blocks" 2>/dev/null || true
   allow_stop

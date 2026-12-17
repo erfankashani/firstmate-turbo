@@ -20,4 +20,9 @@ if [ -f "$CONFIG/agy-permission-mode" ]; then
   esac
 fi
 
+if [ -f "$CONFIG/agy-lean" ]; then
+  win=$(sed -n 's/^[[:space:]]*window[[:space:]]*=[[:space:]]*\([0-9A-Za-z]*\).*/\1/p' "$CONFIG/agy-lean" | tail -n 1 || true)
+  [ -z "$win" ] || export AGY_CLI_AUTO_COMPACT_OVERRIDE="$win"
+fi
+
 exec agy "${args[@]}" "$@"
