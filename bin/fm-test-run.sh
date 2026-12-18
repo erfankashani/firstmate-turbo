@@ -1394,7 +1394,7 @@ families_for_changed_path() {
       printf '%s\n' __script__:fm-compact-rules.test.sh
       printf '%s\n' __script__:fm-windows-agy-turbo.test.sh
       ;;
-    bin/fm-agy-lean.sh|bin/fm-win-env.sh)
+    bin/fm-agy-lean.sh|bin/fm-win-env.sh|bin/fm-status-append.sh)
       printf '%s\n' __script__:fm-windows-agy-turbo.test.sh
       printf '%s\n' __script__:fm-windows-agy-lifecycle-e2e.test.sh
       ;;

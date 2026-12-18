@@ -18,7 +18,7 @@ jobs:
   windows-agy-turbo:
     name: Windows + AGY Turbo E2E
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
@@ -35,6 +35,22 @@ jobs:
           jq --version
           python --version
           tasks-axi --version
+
+      - name: Verify syntax and documentation audience guardrails
+        run: |
+          set -eu
+          export PATH="/usr/bin:$PATH"
+          jq empty .agents/hooks.json
+          bash -n bin/fm-status-append.sh bin/fm-brief.sh bin/fm-session-lock-lib.sh \
+            bin/fm-turnend-guard-agy.sh bin/fm-sessionstart-agy.sh bin/fm-agy-rewake.sh \
+            bin/fm-harness.sh bin/fm-win-env.sh bin/fm-timeout-lib.sh
+          if ! command -v python3 >/dev/null 2>&1 && command -v python >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/py3shim"
+            printf '#!/usr/bin/env bash\nexec python "$@"\n' > "$RUNNER_TEMP/py3shim/python3"
+            chmod +x "$RUNNER_TEMP/py3shim/python3"
+            export PATH="$RUNNER_TEMP/py3shim:$PATH"
+          fi
+          bash bin/fm-doc-audience-check.sh
 
       - name: Run Windows + AGY Turbo feature suite
         run: |

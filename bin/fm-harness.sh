@@ -345,6 +345,102 @@ harness_process_verdict() {  # <pid>
   esac
 }
 
+win_kernel_harness_ancestry() {
+  local py= cand win_local raw exe base
+  win_local=${LOCALAPPDATA:-${USERPROFILE:+$USERPROFILE/AppData/Local}}
+  win_local=${win_local//\\//}
+  for cand in python python3 \
+    ${win_local:+"$win_local/miniconda3/python.exe"} \
+    ${win_local:+"$win_local/miniconda3/envs/NodeEnv/python.exe"} \
+    ${win_local:+"$win_local/Programs/Python/Python313/python.exe"} \
+    ${win_local:+"$win_local/Programs/Python/Python312/python.exe"} \
+    ${win_local:+"$win_local/Programs/Python/Python311/python.exe"}; do
+    [ -n "$cand" ] || continue
+    if { command -v "$cand" >/dev/null 2>&1 || [ -x "$cand" ]; } \
+      && "$cand" -c 'import ctypes' >/dev/null 2>&1; then
+      py=$cand
+      break
+    fi
+  done
+  [ -n "$py" ] || return 0
+  local seeds="" cpid=$$ wpid next_cpid
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    [ -r "/proc/$cpid/winpid" ] || break
+    IFS= read -r wpid < "/proc/$cpid/winpid" 2>/dev/null || break
+    wpid=${wpid//[[:space:]]/}
+    case "$wpid" in ''|*[!0-9]*|0) break ;; esac
+    seeds="${seeds:+$seeds,}$wpid"
+    [ -r "/proc/$cpid/ppid" ] || break
+    IFS= read -r next_cpid < "/proc/$cpid/ppid" 2>/dev/null || break
+    next_cpid=${next_cpid//[[:space:]]/}
+    case "$next_cpid" in ''|*[!0-9]*|0|1) break ;; esac
+    [ "$next_cpid" != "$cpid" ] || break
+    cpid=$next_cpid
+  done
+  raw=$(FM_WIN_ANC_SEEDS="$seeds" "$py" -c '
+import ctypes, os
+from ctypes import wintypes
+class PE32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.POINTER(wintypes.ULONG)),
+        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260),
+    ]
+k32 = ctypes.windll.kernel32
+snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+if snap in (0, -1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+    raise SystemExit(1)
+pe = PE32W(); pe.dwSize = ctypes.sizeof(PE32W); procs = {}
+try:
+    if k32.Process32FirstW(snap, ctypes.byref(pe)):
+        while True:
+            procs[pe.th32ProcessID] = (pe.th32ParentProcessID, pe.szExeFile)
+            if not k32.Process32NextW(snap, ctypes.byref(pe)):
+                break
+finally:
+    k32.CloseHandle(snap)
+self_pid = os.getpid()
+seeds = [self_pid]
+for s in os.environ.get("FM_WIN_ANC_SEEDS", "").split(","):
+    s = s.strip()
+    if s.isdigit():
+        seeds.append(int(s))
+seen = set()
+for start in seeds:
+    pid = start
+    while pid and pid not in seen and pid in procs:
+        seen.add(pid); ppid, exe = procs[pid]
+        if pid != self_pid:
+            print(exe)
+        if not ppid or ppid == pid:
+            break
+        pid = ppid
+' 2>/dev/null) || return 0
+  raw=${raw//$'\r'/}
+  while IFS= read -r exe; do
+    [ -n "$exe" ] || continue
+    base=${exe##*[\\/]}
+    base=$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')
+    case "$base" in *.exe) base=${base%.exe} ;; esac
+    case "$base" in
+      agy|antigravity) echo "comm agy"; return ;;
+      cursor-agent) echo "comm cursor"; return ;;
+      *claude*) echo "comm claude"; return ;;
+      *codex*) echo "comm codex"; return ;;
+      *opencode*) echo "comm opencode"; return ;;
+      *grok*) echo "comm grok"; return ;;
+      kimi) echo "comm kimi"; return ;;
+      pi|pi-signed) echo "comm pi"; return ;;
+      omp) echo "comm omp"; return ;;
+    esac
+  done <<EOF
+$raw
+EOF
+  return 0
+}
+
 # Print the verdict for the NEAREST harness process in the parent chain, or
 # nothing when the walk finds none. The nearest match wins, so a worker nested
 # inside another harness resolves to its own harness.
@@ -365,6 +461,11 @@ harness_ancestry() {  # [<pid>]
     case "$pid" in '' | *[!0-9]*) break ;; esac
     [ "$pid" -ge 1 ] || break
   done
+  if [ "${1:-$$}" = "$$" ]; then
+    case "$(uname -s 2>/dev/null || true)" in
+      MINGW*|MSYS*|CYGWIN*) win_kernel_harness_ancestry ;;
+    esac
+  fi
   return 0
 }
 
