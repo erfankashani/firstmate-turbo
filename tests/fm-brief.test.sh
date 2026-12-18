@@ -295,6 +295,12 @@ test_forge_selection_renders_correct_cli() {
   brief="$home/data/brief-forge-default/brief.md"
   assert_grep "3. Use gh-axi for GitHub operations and chrome-devtools-axi for browser operations." "$brief" \
     "a brief with no --forge must render the exact pre-existing gh-axi Rule 3 line"
+  assert_grep "sips -Z 900" "$brief" \
+    "a ship brief must tell the worker to check its UI on half-size copies"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-shots-scout some-proj --scout >/dev/null 2>&1 \
+    || fail "a scout brief should scaffold"
+  assert_grep "sips -Z 900" "$home/data/brief-shots-scout/brief.md" \
+    "a scout brief must tell the worker to check its UI on half-size copies"
   # shellcheck disable=SC2016 # Backticks are literal generated brief text.
   assert_grep 'open a PR with `gh-axi`' "$brief" \
     "a direct-PR brief with no --forge must still tell the worker to open the PR with gh-axi"
