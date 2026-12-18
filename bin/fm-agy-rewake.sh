@@ -50,6 +50,10 @@
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "$SCRIPT_DIR/fm-win-env.sh" ]; then
+  # shellcheck source=bin/fm-win-env.sh
+  . "$SCRIPT_DIR/fm-win-env.sh"
+fi
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
@@ -116,6 +120,7 @@ cmd_register() {
   fi
   valid_id "$conv" || { echo "agy rewake: not registered - unexpected conversation id" >&2; return 1; }
   [ -n "$exe" ] || exe=$(command -v agy 2>/dev/null || true)
+  exe=${exe//\\//}
   [ -n "$exe" ] && [ -x "$exe" ] || { echo "agy rewake: not registered - agy executable not found" >&2; return 1; }
   [ -d "$STATE" ] || { echo "agy rewake: not registered - state directory missing" >&2; return 1; }
   if ! fm_session_lock_owned_by_self "$STATE"; then
@@ -153,13 +158,26 @@ channel_matches() {  # <conversation-id>
     && [ -n "$(channel_get delegate_secret 2>/dev/null)" ]
 }
 
+rewaker_args_match() {  # <pid>
+  local pid=$1 args=''
+  if args=$(ps -o args= -p "$pid" 2>/dev/null) && [ -n "$args" ]; then
+    printf '%s\n' "$args" | grep -q 'fm-agy-rewake.sh run'
+    return
+  fi
+  if [ -r "/proc/$pid/cmdline" ]; then
+    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q 'fm-agy-rewake.sh run' && return 0
+  fi
+  args=$(fm_ps_args "$pid" 2>/dev/null || true)
+  [ -n "$args" ] && printf '%s\n' "$args" | grep -q 'fm-agy-rewake.sh run'
+}
+
 rewaker_running() {  # <lock-pid> <conversation-id>
   local pid lpid conv
   [ -f "$PIDFILE" ] || return 1
   { read -r pid lpid conv <"$PIDFILE"; } 2>/dev/null || return 1
   [ "$lpid" = "$1" ] && [ "$conv" = "$2" ] || return 1
   fm_pid_alive "$pid" || return 1
-  ps -o args= -p "$pid" 2>/dev/null | grep -q 'fm-agy-rewake.sh run' || return 1
+  rewaker_args_match "$pid" || return 1
 }
 
 cmd_ensure() {
@@ -169,7 +187,7 @@ cmd_ensure() {
   lock_pid=$(lock_pid_now)
   rewaker_running "$lock_pid" "$conv" && return 0
   set -m 2>/dev/null || true
-  nohup "$SCRIPT_DIR/fm-agy-rewake.sh" run "$lock_pid" "$conv" >>"$LOG" 2>&1 </dev/null &
+  nohup "$BASH" "$SCRIPT_DIR/fm-agy-rewake.sh" run "$lock_pid" "$conv" >>"$LOG" 2>&1 </dev/null &
   set +m 2>/dev/null || true
   for i in 1 2 3 4 5 6 7 8 9 10; do
     rewaker_running "$lock_pid" "$conv" && return 0
@@ -215,7 +233,7 @@ other_rewaker_running() {
   { read -r pid _ _ <"$PIDFILE"; } 2>/dev/null || return 1
   [ -n "$pid" ] && [ "$pid" != "$$" ] || return 1
   fm_pid_alive "$pid" || return 1
-  ps -o args= -p "$pid" 2>/dev/null | grep -q 'fm-agy-rewake.sh run'
+  rewaker_args_match "$pid"
 }
 
 still_ours() {
@@ -323,9 +341,9 @@ cmd_run() {
       secret=$(channel_get delegate_secret 2>/dev/null) || secret=
       FM_SUPERVISION_HOST_PRIMARY=agy FM_AGY_SESSION_OWNER_PID="$RUN_LOCK_PID" \
         FM_AGY_SESSION_OWNER_IDENTITY="$RUN_LOCK_IDENTITY" \
-        "$SCRIPT_DIR/fm-supervision-host.sh" park 8<<<"$secret" >"$ARM_OUT" 2>&1 &
+        "$BASH" "$SCRIPT_DIR/fm-supervision-host.sh" park 8<<<"$secret" >"$ARM_OUT" 2>&1 &
     else
-      "$SCRIPT_DIR/fm-watch-arm.sh" >"$ARM_OUT" 2>&1 &
+      "$BASH" "$SCRIPT_DIR/fm-watch-arm.sh" >"$ARM_OUT" 2>&1 &
     fi
     ARM_PID=$!
     while kill -0 "$ARM_PID" 2>/dev/null; do

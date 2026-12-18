@@ -92,6 +92,15 @@ fm_external_timeout_path() {
   local name timeout_path
   for name in timeout gtimeout; do
     timeout_path=$(type -P "$name" 2>/dev/null) || true
+    case "$timeout_path" in
+      *[Ss]ystem32/timeout*)
+        if [ -x /usr/bin/timeout ]; then
+          timeout_path=/usr/bin/timeout
+        else
+          continue
+        fi
+        ;;
+    esac
     if [ -n "$timeout_path" ] && [ -x "$timeout_path" ]; then
       printf '%s\n' "$timeout_path"
       return 0

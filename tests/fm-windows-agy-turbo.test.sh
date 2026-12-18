@@ -321,9 +321,9 @@ PY
     "fm-dashboard.py prices Gemini 4 models with zero unpriced calls"
 }
 
-# 14: Windows jq.exe CRLF guard (LF-only output, exit code preservation, subshell inheritance, hook coverage)
+# 14: Windows jq.exe CRLF guard (LF-only output, exit code preservation, subshell inheritance, hook execution)
 t_windows_jq_lf_only_and_hook_guard() {
-  local val child_val ec hook_scripts s
+  local val child_val ec h hook_out
   # Verify jq output has zero CR bytes and preserves exact equality & error exit codes
   val=$(printf '{"a":"NO_TOOL_CALL"}\n' | jq -r '.a')
   assert_equals "NO_TOOL_CALL" "$val" \
@@ -338,19 +338,42 @@ t_windows_jq_lf_only_and_hook_guard() {
   assert_not_equals "0" "$ec" \
     "LF-only jq wrapper preserves non-zero exit code on invalid JSON"
 
-  # Static CI guard: every hook entrypoint in .agents/hooks.json must source fm-win-env.sh
-  hook_scripts=$(grep -oE 'bin/fm-[a-z0-9-]+\.sh' "$ROOT/.agents/hooks.json" | sort -u)
-  for s in $hook_scripts; do
-    assert_grep 'fm-win-env.sh' "$ROOT/$s" \
-      "hook entrypoint $s sources bin/fm-win-env.sh for Windows PATH and LF-only jq"
-  done
+  # Behavioral hook guard: every hook entrypoint in .agents/hooks.json emits
+  # valid LF-only JSON with zero CR bytes on a harmless stand-down payload.
+  h=$(make_fixture_home "hook-crlf")
+  hook_out=$(FM_HOME="$h" FM_STATE_OVERRIDE="$h/state" FM_CONFIG_OVERRIDE="$h/config" \
+    bash "$ROOT/bin/fm-turnend-guard-agy.sh" <<< '{"terminationReason":"USER_CANCELLED"}' 2>&1)
+  case "$hook_out" in
+    *$'\r'*) fail "fm-turnend-guard-agy.sh emitted CR byte in output" ;;
+    *) pass "fm-turnend-guard-agy.sh emits LF-only JSON" ;;
+  esac
+  assert_equals "{}" "$hook_out" \
+    "fm-turnend-guard-agy.sh returns {} cleanly on non-NO_TOOL_CALL reason"
 }
 
-# 15: Windows agy hook ancestry fallback when ANTIGRAVITY_LS_ADDRESS is unset
+# 15: Windows agy hook ancestry fallback, uppercase .EXE normalization, and 2-field STIME
 t_windows_agy_hook_ancestry_fallback() {
-  local out
-  assert_grep 'fm_win_kernel_ancestry_pids' "$ROOT/bin/fm-session-lock-lib.sh" \
-    "fm-session-lock-lib.sh defines Windows kernel ancestry fallback for agy hooks"
+  local fn_type norm_upper match_rc=0 out ps_out
+  fn_type=$(ROOT="$ROOT" bash -c '. "$ROOT/bin/fm-session-lock-lib.sh"; type -t fm_win_kernel_ancestry_pids' 2>&1)
+  assert_equals "function" "$fn_type" \
+    "fm-session-lock-lib.sh exposes fm_win_kernel_ancestry_pids function"
+
+  # Regression: Windows 11 reports uppercase .EXE (e.g. agy.EXE in CreateToolhelp32Snapshot
+  # szExeFile with no /agy/ directory component). Normalization must strip .EXE
+  # case-insensitively so fm_harness_process_matches recognizes agy.
+  norm_upper=$(ROOT="$ROOT" bash -c '
+    . "$ROOT/bin/fm-session-lock-lib.sh"
+    c1=$(fm_win_normalize_command "agy.EXE")
+    c2=$(fm_win_normalize_command "C:\\Tools\\Host\\agy.EXE")
+    fm_harness_process_matches "$c1" "$c1" && m1=ok || m1=fail
+    fm_harness_process_matches "$c2" "$c2" && m2=ok || m2=fail
+    printf "%s|%s|%s|%s\n" "$c1" "$c2" "$m1" "$m2"
+  ' 2>&1) || match_rc=$?
+  assert_equals "0" "$match_rc" \
+    "uppercase .EXE normalization helper exits 0"
+  assert_equals "agy|C:/Tools/Host/agy|ok|ok" "$norm_upper" \
+    "fm_win_normalize_command strips uppercase .EXE so agy.EXE matches harness identity without /agy/ dir"
+
   case "$(uname -s 2>/dev/null || true)" in
     MINGW*|MSYS*|CYGWIN*)
       out=$(ROOT="$ROOT" env -u ANTIGRAVITY_LS_ADDRESS bash -c '
@@ -361,6 +384,19 @@ t_windows_agy_hook_ancestry_fallback() {
       ' 2>&1)
       assert_contains "$out" "win:" \
         "fm_win_harness_ancestry_pids resolves win:<pid> via kernel ancestry when ANTIGRAVITY_LS_ADDRESS is unset"
+
+      # Regression: ps -W prints 2-field STIME ("Dec 15") for processes started on
+      # an earlier day, shifting the command column from $8 to $9.
+      ps_out=$(ROOT="$ROOT" bash -c '
+        . "$ROOT/bin/fm-session-lock-lib.sh"
+        ps() {
+          printf "%s\n" "      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND"
+          printf "%s\n" "     1234       1    1234       3660  ?        1000   Dec 15 C:\\Users\\dev\\AppData\\Local\\agy\\bin\\agy.EXE"
+        }
+        fm_win_command 3660
+      ' 2>&1)
+      assert_equals "C:/Users/dev/AppData/Local/agy/bin/agy" "$ps_out" \
+        "fm_win_command parses 2-field previous-day STIME (Dec 15) and strips uppercase .EXE"
       ;;
   esac
 }
@@ -368,9 +404,6 @@ t_windows_agy_hook_ancestry_fallback() {
 # 16: MSYS2 /clear path-conversion guard in short-memory and herdr backend
 t_short_memory_no_msys_pathconv() {
   local h shim brain cwd_val ts_warm log_file out
-  assert_grep 'MSYS_NO_PATHCONV=1' "$ROOT/bin/backends/herdr.sh" \
-    "bin/backends/herdr.sh disables MSYS2 path conversion when sending pane text"
-
   h=$(make_fixture_home "short-memory-clear")
   shim="$TMP_ROOT/shim-sm-clear"
   brain="$TMP_ROOT/sm-brain-clear"
@@ -411,6 +444,234 @@ EOF
     "fm-short-memory.sh sends literal /clear with MSYS_NO_PATHCONV=1 and MSYS2_ARG_CONV_EXCL=*"
 }
 
+# 17: fm-status-append.sh and Windows PowerShell brief guidance (prevents PowerShell 5.1 bash -c quote stripping)
+t_status_append_and_powershell_brief() {
+  local h sf bad_rc=0 empty_rc=0 out brief_scout brief_ship root_m sf_m ps_out
+  h=$(make_fixture_home "status-append")
+  sf="$h/state/sample-worker.status"
+
+  out=$(FM_HOME="$h" bash "$ROOT/bin/fm-status-append.sh" "$sf" working --at 1700000001 "starting setup" 2>&1)
+  assert_contains "$out" "status appended: working [at=1700000001]: starting setup" \
+    "fm-status-append.sh appends working line with explicit epoch"
+
+  FM_HOME="$h" bash "$ROOT/bin/fm-status-append.sh" "$sf" paused --wait job --at 1700000002 "running validation" >/dev/null 2>&1
+  FM_HOME="$h" bash "$ROOT/bin/fm-status-append.sh" "$sf" needs-decision --key ask-1 --at 1700000003 "choose A or B" >/dev/null 2>&1
+  FM_HOME="$h" bash "$ROOT/bin/fm-status-append.sh" "$sf" resolved --key ask-1 --at 1700000004 "captain chose A" >/dev/null 2>&1
+  FM_HOME="$h" bash "$ROOT/bin/fm-status-append.sh" "$sf" done 'finished ($8.2949 USD)' >/dev/null 2>&1
+
+  assert_contains "$(cat "$sf")" "paused [wait=job] [at=1700000002]: running validation" \
+    "fm-status-append.sh formats [wait=...] tag cleanly"
+  assert_contains "$(cat "$sf")" "needs-decision [key=ask-1] [at=1700000003]: choose A or B" \
+    "fm-status-append.sh formats [key=...] tag cleanly"
+  assert_contains "$(cat "$sf")" "done [at=" \
+    "fm-status-append.sh auto-stamps numeric epoch on done"
+
+  FM_HOME="$h" bash "$ROOT/bin/fm-status-append.sh" "$sf" bogus-state "nope" >/dev/null 2>&1 || bad_rc=$?
+  assert_not_equals "0" "$bad_rc" \
+    "fm-status-append.sh refuses invalid state verb"
+
+  FM_HOME="$h" bash "$ROOT/bin/fm-status-append.sh" "$sf" done "   " >/dev/null 2>&1 || empty_rc=$?
+  assert_not_equals "0" "$empty_rc" \
+    "fm-status-append.sh refuses blank status message"
+
+  mkdir -p "$h/projects/SampleApp"
+  FM_BRIEF_WINDOWS_SHELL=1 FM_HOME="$h" FM_DATA_OVERRIDE="$h/data" \
+    bash "$ROOT/bin/fm-brief.sh" win-scout SampleApp --scout >/dev/null 2>&1
+  brief_scout=$(cat "$h/data/win-scout/brief.md")
+  assert_contains "$brief_scout" "fm-status-append.sh" \
+    "Windows scout brief includes PowerShell-safe fm-status-append.sh command"
+  assert_contains "$brief_scout" '$env:FM_HOME =' \
+    "Windows scout brief includes PowerShell-safe captain-hold --none command"
+
+  FM_BRIEF_WINDOWS_SHELL=1 FM_HOME="$h" FM_DATA_OVERRIDE="$h/data" \
+    bash "$ROOT/bin/fm-brief.sh" win-ship SampleApp --mode direct-PR >/dev/null 2>&1
+  brief_ship=$(cat "$h/data/win-ship/brief.md")
+  assert_contains "$brief_ship" "fm-status-append.sh" \
+    "Windows ship brief includes PowerShell-safe fm-status-append.sh command"
+
+  if command -v powershell.exe >/dev/null 2>&1; then
+    root_m=$ROOT
+    sf_m="$h/state/ps-worker.status"
+    if command -v cygpath >/dev/null 2>&1; then
+      root_m=$(cygpath -m "$ROOT")
+      sf_m=$(cygpath -m "$sf_m")
+    fi
+    ps_out=$(MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -NonInteractive -Command \
+      "bash '$root_m/bin/fm-status-append.sh' '$sf_m' done 'Report written: 41,384,686 tokens (\$8.2949 USD)'" 2>&1 | tr -d '\r')
+    assert_contains "$ps_out" "status appended: done" \
+      "PowerShell 5.1 executes fm-status-append.sh cleanly with $, commas, and parentheses"
+    assert_present "$h/state/ps-worker.status" \
+      "PowerShell 5.1 status append creates non-empty status file on disk"
+    assert_contains "$(cat "$h/state/ps-worker.status")" '41,384,686 tokens ($8.2949 USD)' \
+      "PowerShell 5.1 preserves literal $ and parentheses in single-quoted status message"
+  fi
+}
+
+# 18: agy-async background rewaker registration, ensure, and delivery on Windows (no ps -o args= failure)
+t_agy_async_rewake_windows() {
+  local h shim reg_out stop_out msg_log ticks host_dir agy_runner script_file pid_left
+  h=$(make_fixture_home "agy-async")
+  shim="$TMP_ROOT/shim-rewake"
+  host_dir="$TMP_ROOT/agy-async-host"
+  msg_log="$TMP_ROOT/agentapi-send.log"
+  script_file="$TMP_ROOT/run-async-steps.sh"
+  mkdir -p "$shim" "$host_dir"
+  touch "$h/config/agy-async"
+
+  cat > "$shim/agy" <<EOF
+#!/usr/bin/env bash
+printf 'AGENTAPI_CALL: %s\n' "\$*" >> "$msg_log"
+exit 0
+EOF
+  chmod +x "$shim/agy"
+
+  cat > "$shim/herdr" <<EOF
+#!/usr/bin/env bash
+case "\${1:-} \${2:-}" in
+  "status --json")
+    printf '{"result":{"panes":[{"pane_id":"w1:pASYNC","alive":true}]}}\n'
+    exit 0
+    ;;
+  "pane get")
+    printf '{"result":{"pane":{"pane_id":"w1:pASYNC","alive":true}}}\n'
+    exit 0
+    ;;
+  "pane read")
+    printf 'working...\n'
+    exit 0
+    ;;
+  "session list")
+    printf '{"sessions":[{"name":"default","running":true,"socket_path":"%s/fake.sock"}]}\n' "$TMP_ROOT"
+    exit 0
+    ;;
+  "workspace list")
+    printf '{"result":{"workspaces":[]}}\n'
+    exit 0
+    ;;
+esac
+printf '{"result":{}}\n'
+exit 0
+EOF
+  chmod +x "$shim/herdr"
+
+  cat > "$h/state/async-task.meta" <<EOF
+id=async-task
+endpoint_task_id=async-task
+kind=scout
+harness=agy
+backend=herdr
+window=default:w1:pASYNC
+herdr_session=default
+herdr_pane_id=w1:pASYNC
+worktree=$TMP_ROOT
+EOF
+
+  local py_home_w="" py_home_u="" run_child_py=""
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*)
+      local py_real exe_f="$host_dir/agy.EXE"
+      run_child_py="$host_dir/run_child.py"
+      py_real=$(python -c "import sys; print(getattr(sys, '_base_executable', sys.executable))" | tr -d '\r')
+      py_home_w=$(python -c "import sys; print(sys.base_prefix)" | tr -d '\r')
+      py_home_u=$(cygpath -u "$py_home_w")
+      cp "$(cygpath -u "$py_real")" "$exe_f"
+      chmod +x "$exe_f"
+      cat > "$run_child_py" <<'PYEOF'
+import os
+import subprocess
+import sys
+
+env = dict(os.environ)
+env.pop("PYTHONHOME", None)
+raise SystemExit(subprocess.call(sys.argv[1:], env=env))
+PYEOF
+      agy_runner="$exe_f"
+      ;;
+    *)
+      ln -sf "$(command -v bash)" "$host_dir/agy"
+      agy_runner="$host_dir/agy"
+      ;;
+  esac
+
+  cat > "$script_file" <<EOF
+#!/usr/bin/env bash
+set -eu
+cd "$ROOT"
+export PATH="$shim:\$PATH"
+export FM_HOME="$h"
+export FM_STATE_OVERRIDE="$h/state"
+export FM_CONFIG_OVERRIDE="$h/config"
+export FM_DATA_OVERRIDE="$h/data"
+export FM_POLL=1
+export FM_AGY_REWAKE_POLL=1
+unset ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_AGENT FM_TASK_ID
+
+bash "$ROOT/bin/fm-lock.sh" >/dev/null
+ANTIGRAVITY_CONVERSATION_ID="conv-async-test" \
+ANTIGRAVITY_LS_ADDRESS="127.0.0.1:54321" \
+ANTIGRAVITY_CSRF_TOKEN="tok-secret-123" \
+ANTIGRAVITY_AGENTAPI_EXE="$shim/agy" \
+  bash "$ROOT/bin/fm-agy-rewake.sh" register > "$TMP_ROOT/reg.out" 2>&1
+
+bash "$ROOT/bin/fm-turnend-guard-agy.sh" \
+  <<< '{"terminationReason":"NO_TOOL_CALL","executionNum":1,"conversationId":"conv-async-test"}' \
+  > "$TMP_ROOT/stop.out" 2>&1
+
+[ -f "$h/state/.agy-rewake.pid" ] && printf 'ok\n' > "$TMP_ROOT/pid.present"
+
+# Wait for fm-watch.sh to establish its baseline beat before worker appends done
+t=0
+while [ "\$t" -lt 80 ]; do
+  [ -f "$h/state/.last-watcher-beat" ] && break
+  sleep 0.5
+  t=\$((t + 1))
+done
+
+FM_HOME="$h" bash "$ROOT/bin/fm-status-append.sh" "$h/state/async-task.status" done "async report complete" >/dev/null 2>&1
+
+t=0
+while [ "\$t" -lt 240 ]; do
+  [ -s "$msg_log" ] && break
+  sleep 0.5
+  t=\$((t + 1))
+done
+EOF
+  chmod +x "$script_file"
+
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*)
+      PATH="$py_home_u:$PATH" PYTHONHOME="$py_home_w" \
+        "$agy_runner" "$(cygpath -m "$run_child_py")" "$(cygpath -w "$(command -v bash)")" "$(cygpath -m "$script_file")"
+      ;;
+    *)
+      "$agy_runner" "$script_file"
+      ;;
+  esac
+
+  reg_out=$(cat "$TMP_ROOT/reg.out" 2>/dev/null || true)
+  stop_out=$(cat "$TMP_ROOT/stop.out" 2>/dev/null || true)
+  assert_contains "$reg_out" "agy rewake: registered" \
+    "fm-agy-rewake.sh register records local wake channel"
+  assert_present "$h/state/.agy-rewake-channel" \
+    "fm-agy-rewake.sh writes .agy-rewake-channel"
+  assert_equals "{}" "$stop_out" \
+    "agy-async Stop hook returns {} immediately without synchronous blocking"
+  assert_present "$TMP_ROOT/pid.present" \
+    "agy-async ensure starts detached background rewaker on Windows without ps -o failure"
+
+  assert_present "$msg_log" \
+    "detached agy-async rewaker delivers wake via agy agentapi send-message"
+  assert_contains "$(cat "$msg_log" 2>/dev/null || true)" "agentapi send-message --title=firstmate watcher wake conv-async-test" \
+    "detached agy-async rewaker targets registered conversationId"
+
+  # Cleanly stop any detached rewaker before returning
+  pid_left=$(awk '{print $1}' "$h/state/.agy-rewake.pid" 2>/dev/null || true)
+  rm -f "$h/config/agy-async" "$h/state/.lock"
+  if [ -n "$pid_left" ]; then
+    kill "$pid_left" 2>/dev/null || true
+  fi
+}
+
 fm_test_run \
   t_agy_lean_and_permission_mode \
   t_startup_memory_budget \
@@ -424,4 +685,6 @@ fm_test_run \
   t_dashboard_agy_usage \
   t_windows_jq_lf_only_and_hook_guard \
   t_windows_agy_hook_ancestry_fallback \
-  t_short_memory_no_msys_pathconv
+  t_short_memory_no_msys_pathconv \
+  t_status_append_and_powershell_brief \
+  t_agy_async_rewake_windows

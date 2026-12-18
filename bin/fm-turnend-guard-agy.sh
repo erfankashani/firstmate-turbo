@@ -95,10 +95,11 @@ EXEC_NUM=$(printf '%s' "$PAYLOAD" | jq -r 'if (.executionNum | type) == "number"
 if ! fm_session_lock_owned_by_self "$STATE"; then
   LOCK_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$LOCK_PID" || allow_stop
-  fm_harness_pid_alive "$LOCK_PID" && allow_stop
-  "$SCRIPT_DIR/fm-lock.sh" >/dev/null 2>&1 || allow_stop
+  fm_session_lock_pid_blocks_reclaim "$LOCK_PID" && allow_stop
+  "$BASH" "$SCRIPT_DIR/fm-lock.sh" >/dev/null 2>&1 || allow_stop
   fm_session_lock_owned_by_self "$STATE" || allow_stop
 fi
+MY_LOCK_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
 
 # Away mode owns the watcher and its own triage; never park and never wake.
 [ -e "$STATE/.afk" ] && allow_stop
@@ -113,8 +114,8 @@ fi
 
 # config/compact-rules: once per session, remind main to suggest /stow before
 # agy auto-compaction fires.
-if [ -f "$CONFIG/compact-rules" ] && [ -x "$SCRIPT_DIR/fm-compact-rules.sh" ]; then
-  COMPACT_OUT=$(printf '%s' "$PAYLOAD" | "$SCRIPT_DIR/fm-compact-rules.sh" agy-stop 2>/dev/null || true)
+if [ -f "$CONFIG/compact-rules" ] && [ -f "$SCRIPT_DIR/fm-compact-rules.sh" ]; then
+  COMPACT_OUT=$(printf '%s' "$PAYLOAD" | "$BASH" "$SCRIPT_DIR/fm-compact-rules.sh" agy-stop 2>/dev/null || true)
   if [ -n "$COMPACT_OUT" ]; then
     printf '%s\n' "$COMPACT_OUT"
     exit 0
@@ -141,7 +142,7 @@ if [ -e "$CONFIG/agy-async" ]; then
     # Supersede any older synchronous park still waiting in this home.
     printf 'async:%s\n' "$$" > "$STATE/.agy-park-owner" 2>/dev/null || true
     ENSURE_RC=0
-    "$SCRIPT_DIR/fm-agy-rewake.sh" ensure "$CONV_ID" || ENSURE_RC=$?
+    "$BASH" "$SCRIPT_DIR/fm-agy-rewake.sh" ensure "$CONV_ID" || ENSURE_RC=$?
     if [ "$ENSURE_RC" -eq 0 ]; then
       rm -f "$STATE/.turnend-blocks" 2>/dev/null || true
       allow_stop
@@ -197,15 +198,24 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
   attempt=$((attempt + 1))
   ARM_OUT=$(mktemp "$STATE/.agy-park-output.XXXXXX") || { ARM_OUT=; break; }
   if [ "$HOST_MODE" -eq 1 ]; then
-    FM_SUPERVISION_HOST_PRIMARY=agy "$SCRIPT_DIR/fm-supervision-host.sh" park >"$ARM_OUT" 2>&1 &
+    FM_SUPERVISION_HOST_PRIMARY=agy "$BASH" "$SCRIPT_DIR/fm-supervision-host.sh" park >"$ARM_OUT" 2>&1 &
   else
-    "$SCRIPT_DIR/fm-watch-arm.sh" >"$ARM_OUT" 2>&1 &
+    "$BASH" "$SCRIPT_DIR/fm-watch-arm.sh" >"$ARM_OUT" 2>&1 &
   fi
   ARM_PID=$!
+  poll_ticks=0
   while kill -0 "$ARM_PID" 2>/dev/null; do
     # Stand down when a newer Stop claimed the baton, the session lock moved,
-    # or away mode started and its daemon now owns the watcher.
-    if ! park_still_ours || ! fm_session_lock_owned_by_self "$STATE" || [ -e "$STATE/.afk" ]; then
+    # or away mode started and its daemon now owns the watcher. Avoid re-walking
+    # Windows process ancestry every 2s while state/.lock still names MY_LOCK_PID.
+    cur_lock_pid=$(cat "$STATE/.lock" 2>/dev/null || true)
+    lock_still_ours=1
+    if [ "$cur_lock_pid" != "$MY_LOCK_PID" ]; then
+      fm_session_lock_owned_by_self "$STATE" || lock_still_ours=0
+    elif [ $((poll_ticks % 5)) -eq 4 ]; then
+      fm_harness_pid_alive "$MY_LOCK_PID" || lock_still_ours=0
+    fi
+    if ! park_still_ours || [ "$lock_still_ours" -ne 1 ] || [ -e "$STATE/.afk" ]; then
       allow_stop
     fi
     if [ "$PARK_TIMEOUT" -gt 0 ] && [ "$waited" -ge "$PARK_TIMEOUT" ]; then
@@ -215,6 +225,7 @@ while [ "$attempt" -lt "$ARM_ATTEMPTS" ]; do
     fi
     sleep "$POLL"
     waited=$((waited + POLL))
+    poll_ticks=$((poll_ticks + 1))
   done
   HOST_RC=0
   wait "$ARM_PID" 2>/dev/null || HOST_RC=$?
@@ -254,8 +265,8 @@ done
 # The need may have vanished while parked: nothing left to supervise.
 # config/compact-rules: once per session, remind main to suggest /stow before
 # agy auto-compaction fires.
-if [ -f "$CONFIG/compact-rules" ] && [ -x "$SCRIPT_DIR/fm-compact-rules.sh" ]; then
-  COMPACT_OUT=$(printf '%s' "$PAYLOAD" | "$SCRIPT_DIR/fm-compact-rules.sh" agy-stop 2>/dev/null || true)
+if [ -f "$CONFIG/compact-rules" ] && [ -f "$SCRIPT_DIR/fm-compact-rules.sh" ]; then
+  COMPACT_OUT=$(printf '%s' "$PAYLOAD" | "$BASH" "$SCRIPT_DIR/fm-compact-rules.sh" agy-stop 2>/dev/null || true)
   if [ -n "$COMPACT_OUT" ]; then
     printf '%s\n' "$COMPACT_OUT"
     exit 0
@@ -287,5 +298,7 @@ fi
 
 # The park could not establish supervision: the shared guard owns the bounded
 # repair nag and its {} fail-open.
-printf '%s' "$PAYLOAD" | "$SCRIPT_DIR/fm-turnend-guard.sh" --agy
+"$BASH" "$SCRIPT_DIR/fm-turnend-guard.sh" --agy <<EOF
+$PAYLOAD
+EOF
 exit 0

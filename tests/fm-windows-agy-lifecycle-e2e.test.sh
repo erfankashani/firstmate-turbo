@@ -180,16 +180,154 @@ branch=fm/demo-e2e-task
 spawn_gen=s1796408236.487027.1
 EOF
 
-  # --- Stage 2: Stub worker does work, commits, and emits status updates ---
+  # --- Stage 2 & 3: Real worker status publication + real Stop-hook wakeup ---
   printf 'implemented by e2e stub worker\n' > "$wt/feature.txt"
   git -C "$wt" add feature.txt
   git -C "$wt" commit -m "Add feature.txt" >/dev/null 2>&1
   git -C "$wt" push -u origin fm/demo-e2e-task >/dev/null 2>&1
 
-  local now_ep
-  now_ep=$(date +%s)
-  printf 'working [at=%s]: implementing feature.txt\n' "$((now_ep - 10))" >> "$h/state/demo-e2e-task.status"
-  printf 'done [at=%s]: committed and pushed feature.txt on fm/demo-e2e-task\n' "$((now_ep - 5))" >> "$h/state/demo-e2e-task.status"
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*)
+      assert_contains "$(cat "$h/data/demo-e2e-task/brief.md")" "fm-status-append.sh" \
+        "Stage 2a: Windows worker brief provides PowerShell-safe fm-status-append.sh command"
+
+      local root_m state_m neg_status host_dir agy_exe driver_py py_real py_home_w py_home_u
+      local stop_cmd stop_out_file stop_err_file agy_bg_pid ticks reclaimed_lock stop_out agy_winpid
+      root_m=$(cygpath -m "$ROOT")
+      state_m=$(cygpath -m "$h/state")
+      neg_status="$h/state/dropped-by-ps.status"
+
+      # Negative control: prove PowerShell 5.1 strips inner quotes in `bash -c '...'`
+      # and drops `>>` with exit code 0 (the exact bug that silenced worker wakes).
+      MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -NonInteractive -Command \
+        "bash -c 'echo \"done [at=123]: dropped\" >> \"$(cygpath -m "$neg_status")\"'" >/dev/null 2>&1 || true
+      assert_absent "$neg_status" \
+        "Stage 2b: negative control confirms PowerShell 5.1 bash -c inner-quote bug drops >> status file"
+
+      # Stage a real signed native Win32 console binary named agy.EXE (uppercase .EXE,
+      # in a directory NOT named /agy/) by copying the signed base python.exe (avoids
+      # Windows 11 Smart App Control / WDAC blocking unsigned Add-Type binaries).
+      # It strips ANTIGRAVITY_* env vars and runs the verbatim .agents/hooks.json Stop
+      # command via cmd.exe /d /s /c.
+      host_dir="$TMP_ROOT/antigravity-host"
+      mkdir -p "$host_dir"
+      agy_exe="$host_dir/agy.EXE"
+      driver_py="$host_dir/agy_driver.py"
+      py_real=$(python -c "import sys; print(getattr(sys, '_base_executable', sys.executable))" | tr -d '\r')
+      py_home_w=$(python -c "import sys; print(sys.base_prefix)" | tr -d '\r')
+      py_home_u=$(cygpath -u "$py_home_w")
+      cp "$(cygpath -u "$py_real")" "$agy_exe"
+      chmod +x "$agy_exe"
+      cat > "$driver_py" <<'PYEOF'
+import os
+import subprocess
+import sys
+
+sys.stderr.write(f"AGY_WINPID={os.getpid()}\n")
+sys.stderr.flush()
+env = dict(os.environ)
+for k in (
+    "PYTHONHOME",
+    "ANTIGRAVITY_LS_ADDRESS",
+    "ANTIGRAVITY_AGENT",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "FM_TASK_ID",
+):
+    env.pop(k, None)
+cmd = env["FM_E2E_HOOK_CMD"]
+p = subprocess.Popen(
+    f'cmd.exe /d /s /c "{cmd}"',
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    env=env,
+)
+out, err = p.communicate(
+    b'{"terminationReason":"NO_TOOL_CALL","executionNum":1,"conversationId":"e2e-stop-conv"}\n'
+)
+sys.stdout.buffer.write(out)
+sys.stdout.buffer.flush()
+if err:
+    sys.stderr.buffer.write(err)
+    sys.stderr.buffer.flush()
+raise SystemExit(p.returncode)
+PYEOF
+      assert_present "$agy_exe" \
+        "Stage 3a: staged signed native Win32 agy.EXE host binary"
+
+      # Seed a stale dead Windows PID in state/.lock (simulating an agy restart)
+      printf 'win:999999\n' > "$h/state/.lock"
+      stop_cmd=$(jq -r '.firstmate.Stop[0].command' "$ROOT/.agents/hooks.json")
+      stop_out_file="$TMP_ROOT/stop-hook.stdout"
+      stop_err_file="$TMP_ROOT/stop-hook.stderr"
+
+      # Launch agy.EXE running the verbatim .agents/hooks.json Stop hook
+      (
+        cd "$ROOT" || exit 1
+        PATH="$shim:$py_home_u:$PATH" \
+        PYTHONHOME="$py_home_w" \
+        FM_HOME="$h" \
+        FM_STATE_OVERRIDE="$h/state" \
+        FM_CONFIG_OVERRIDE="$h/config" \
+        FM_DATA_OVERRIDE="$h/data" \
+        FM_POLL=1 \
+        FM_AGY_PARK_POLL=1 \
+        FM_AGY_PARK_TIMEOUT=60 \
+        FM_E2E_HOOK_CMD="$stop_cmd" \
+        "$agy_exe" "$(cygpath -m "$driver_py")" >"$stop_out_file" 2>"$stop_err_file"
+      ) &
+      agy_bg_pid=$!
+
+      # Wait until Stop hook reclaims stale lock and arms a live watcher beacon
+      ticks=0
+      while [ "$ticks" -lt 80 ]; do
+        if [ -f "$h/state/.agy-park-owner" ] && [ -f "$h/state/.last-watcher-beat" ]; then
+          break
+        fi
+        kill -0 "$agy_bg_pid" 2>/dev/null || break
+        sleep 0.5
+        ticks=$((ticks + 1))
+      done
+
+      reclaimed_lock=$(cat "$h/state/.lock" 2>/dev/null | tr -d '\r')
+      agy_winpid=$(sed -n 's/^AGY_WINPID=//p' "$stop_err_file" 2>/dev/null | tr -d '\r' | head -n 1)
+      if [ "$reclaimed_lock" = "win:999999" ]; then
+        printf 'DIAG stop_cmd=%s\nDIAG stdout=%s\nDIAG stderr=%s\n' \
+          "$stop_cmd" "$(cat "$stop_out_file" 2>/dev/null || true)" "$(cat "$stop_err_file" 2>/dev/null || true)" >&2
+      fi
+      assert_not_equals "win:999999" "$reclaimed_lock" \
+        "Stage 3b: Stop hook reclaimed stale win:999999 lock without ANTIGRAVITY_LS_ADDRESS"
+      assert_equals "win:$agy_winpid" "$reclaimed_lock" \
+        "Stage 3b: Stop hook bound state/.lock to exact native agy.EXE PID (win:$agy_winpid)"
+
+      # While Stop hook is parked on fm-watch-arm.sh, publish worker status via real PowerShell 5.1
+      MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -NonInteractive -Command \
+        "bash '$root_m/bin/fm-status-append.sh' '$state_m/demo-e2e-task.status' working 'implementing feature.txt via PowerShell'" >/dev/null 2>&1
+      MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -NonInteractive -Command \
+        "bash '$root_m/bin/fm-status-append.sh' '$state_m/demo-e2e-task.status' done 'committed and pushed feature.txt (\$1.23) on fm/demo-e2e-task'" >/dev/null 2>&1
+      assert_present "$h/state/demo-e2e-task.status" \
+        "Stage 3c: worker PowerShell 5.1 fm-status-append.sh wrote status file on disk"
+
+      wait "$agy_bg_pid" 2>/dev/null || true
+      stop_out=$(cat "$stop_out_file" 2>/dev/null || true)
+      case "$stop_out" in
+        *$'\r'*) fail "Stage 3d: Stop hook emitted CR byte in JSON wakeup payload" ;;
+        *) pass "Stage 3d: Stop hook JSON wakeup payload is strictly LF-only" ;;
+      esac
+      assert_contains "$stop_out" '"decision":"continue"' \
+        "Stage 3d: Stop hook woke up and returned decision:continue when PowerShell worker appended done"
+      assert_contains "$stop_out" "firstmate watcher wake" \
+        "Stage 3d: Stop hook wakeup reason carries watcher wake banner"
+      assert_contains "$stop_out" "signal:" \
+        "Stage 3d: Stop hook wakeup reason carries signal line for demo-e2e-task"
+      ;;
+    *)
+      FM_HOME="$h" bash "$ROOT/bin/fm-status-append.sh" "$h/state/demo-e2e-task.status" \
+        working "implementing feature.txt" >/dev/null 2>&1
+      FM_HOME="$h" bash "$ROOT/bin/fm-status-append.sh" "$h/state/demo-e2e-task.status" \
+        done "committed and pushed feature.txt on fm/demo-e2e-task" >/dev/null 2>&1
+      ;;
+  esac
 
   local crew_out wake_out
   crew_out=$(PATH="$shim:$PATH" FM_HOME="$h" FM_STATE_OVERRIDE="$h/state" \
@@ -203,21 +341,6 @@ EOF
     bash "$ROOT/bin/fm-wake-drain.sh" 2>&1 || true)
   assert_contains "$wake_out" "demo-e2e-task" \
     "Stage 2: fm-wake-drain.sh surfaces worker update for primary"
-
-  # --- Stage 3: Windows agy hook ancestry wakeup without ANTIGRAVITY_LS_ADDRESS ---
-  case "$(uname -s 2>/dev/null || true)" in
-    MINGW*|MSYS*|CYGWIN*)
-      local ancestry_out
-      ancestry_out=$(ROOT="$ROOT" env -u ANTIGRAVITY_LS_ADDRESS bash -c '
-        . "$ROOT/bin/fm-win-env.sh"
-        . "$ROOT/bin/fm-session-lock-lib.sh"
-        fm_win_command() { printf "agy\n"; }
-        fm_win_harness_ancestry_pids
-      ' 2>&1)
-      assert_contains "$ancestry_out" "win:" \
-        "Stage 3: Windows agy hook resolves win:<pid> ancestry without ANTIGRAVITY_LS_ADDRESS"
-      ;;
-  esac
 
   # --- Stage 4: Short-memory with short cache TTL (idle=10s, ttl=25s) ---
   local b_active b_warm b_cold out_active out_handoff out_cold log_out

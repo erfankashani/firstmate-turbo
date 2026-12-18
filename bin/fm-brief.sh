@@ -501,6 +501,34 @@ STATUS_FILE=$(shell_quote "$STATE/$ID.status")
 STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; }"
 INBOX_DIR=$(shell_quote "$STATE/$ID.inbox")
 
+WIN_POWERSHELL_STATUS_NOTE=
+WIN_POWERSHELL_HOLD_NOTE=
+if [ "${FM_BRIEF_WINDOWS_SHELL:-0}" = 1 ] || case "${OSTYPE:-$(uname -s 2>/dev/null || true)}" in msys*|cygwin*|win32*|MINGW*|MSYS*|CYGWIN*) true ;; *) false ;; esac; then
+  FM_ROOT_WIN=$FM_ROOT
+  FM_HOME_WIN=$FM_HOME
+  STATE_WIN=$STATE
+  DATA_WIN=$DATA
+  if command -v cygpath >/dev/null 2>&1; then
+    FM_ROOT_WIN=$(cygpath -m "$FM_ROOT" 2>/dev/null || printf '%s' "$FM_ROOT")
+    FM_HOME_WIN=$(cygpath -m "$FM_HOME" 2>/dev/null || printf '%s' "$FM_HOME")
+    STATE_WIN=$(cygpath -m "$STATE" 2>/dev/null || printf '%s' "$STATE")
+    DATA_WIN=$(cygpath -m "$DATA" 2>/dev/null || printf '%s' "$DATA")
+  fi
+  WIN_STATUS_CMD="bash $(shell_quote "$FM_ROOT_WIN/bin/fm-status-append.sh") $(shell_quote "$STATE_WIN/$ID.status")"
+  WIN_PROGRESS_CMD="\$env:FM_DATA_OVERRIDE = $(shell_quote "$DATA_WIN"); bash $(shell_quote "$FM_ROOT_WIN/bin/fm-progress.sh") $(shell_quote "$ID")"
+  WIN_HOLD_NONE_CMD="\$env:FM_HOME = $(shell_quote "$FM_HOME_WIN"); bash $(shell_quote "$FM_ROOT_WIN/bin/fm-captain-hold.sh") complete $(shell_quote "$ID") --none"
+  IFS= read -r -d '' WIN_POWERSHELL_STATUS_NOTE <<EOF || true
+   **Windows PowerShell tool-shell rule (mandatory when your shell tool runs PowerShell, such as \`agy\` on Windows):**
+   NEVER pass nested double quotes inside \`bash -c '...'\` - Windows PowerShell 5.1 strips inner \`"\` before \`bash.exe\` parses \`argv\`, turning \`>>\` redirections into unused positional arguments with exit code 0 and silently dropping status writes.
+   Instead, append status lines with single-quoted positional arguments via \`fm-status-append.sh\` (which stamps \`[at=<epoch>]\`, verifies the write on disk, and notifies \`fleet-ledger\`):
+   \`$WIN_STATUS_CMD <state> [--key <slug>] [--wait <kind>] '<one short line>'\`
+   Record script progress in PowerShell with: \`$WIN_PROGRESS_CMD <command>\`
+   For multi-line bash snippets in PowerShell, pipe stdin via \`@' ... '@ | bash -s\` rather than \`bash -c\`.
+EOF
+  WIN_POWERSHELL_STATUS_NOTE=$'\n'"${WIN_POWERSHELL_STATUS_NOTE%$'\n'}"
+  WIN_POWERSHELL_HOLD_NOTE=$'\n'"In Windows PowerShell, run that empty-inventory attestation as: \`$WIN_HOLD_NONE_CMD\`."
+fi
+
 # config/brief-status-first (docs/configuration.md) opts this home into the
 # status-then-work opening: a second line telling the worker to append its
 # `working:` status line and begin work in the same turn, and a ship Setup step
@@ -801,7 +829,7 @@ The report is the only thing that survives, so anything worth keeping must be in
    FYI progress lines; firstmate reads your pane for that.
    Whenever you mention a PR anywhere - a status line, your terminal, a summary - write its full
    https:// URL exactly as the forge printed it, never a bare number such as "PR 108"; firstmate
-   copies that URL from your line rather than assembling one.
+   copies that URL from your line rather than assembling one.${WIN_POWERSHELL_STATUS_NOTE}
 $CREWMATE_PAUSE_INSTRUCTIONS
 5. If you hit the same obstacle twice, append \`blocked [at=<epoch>]: {why}\` and stop; firstmate will help.
 6. If a decision belongs to a human (product choices, destructive actions),
@@ -820,7 +848,7 @@ Write your findings to \`$DATA/$ID/report.md\`.
 The report must stand alone: what you did, what you found, the evidence (commands run, output, file:line references), and what you recommend.
 $LAVISH_LINE
 Before reporting done, read and follow \`$FM_ROOT/.agents/skills/captain-hold-lifecycle/SKILL.md\` and pass its shared completion gate for the report and any visual review.
-Only when the reviewed inventory is empty, run \`FM_HOME=$(shell_quote "$FM_HOME") bash $(shell_quote "$FM_ROOT/bin/fm-captain-hold.sh") complete $(shell_quote "$ID") --none\`.
+Only when the reviewed inventory is empty, run \`FM_HOME=$(shell_quote "$FM_HOME") bash $(shell_quote "$FM_ROOT/bin/fm-captain-hold.sh") complete $(shell_quote "$ID") --none\`.${WIN_POWERSHELL_HOLD_NOTE}
 This exception permits only that command, not direct metadata edits, another task, or any backlog write.
 If any captain call remains, ask firstmate to register the inventory and attest completion before you report done.
 If the command refuses, report the refusal to firstmate and stop rather than bypassing the completion gate.
@@ -887,7 +915,7 @@ $RULE1
    https:// URL exactly as the forge printed it, never a bare number such as "PR 108"; firstmate
    copies that URL from your line rather than assembling one.
    A mid-task \`working:\` line (including setup complete) is nonterminal: do not end the
-   turn after it; continue the same stage until a defined \`done:\` gate under Definition of done.
+   turn after it; continue the same stage until a defined \`done:\` gate under Definition of done.${WIN_POWERSHELL_STATUS_NOTE}
 $CREWMATE_PAUSE_INSTRUCTIONS
 5. If you hit the same obstacle twice, append \`blocked [at=<epoch>]: {why}\` and stop; firstmate will help.
 6. If a decision belongs above the implementation worker (product choices, destructive actions),

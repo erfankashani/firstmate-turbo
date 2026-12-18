@@ -246,7 +246,10 @@ fm_session_pid_valid() {  # <value>
 # C:\claude-notes\tool.exe would read as a harness process.
 fm_win_normalize_command() {  # <windows path>
   local path=${1//\\//}
-  printf '%s' "${path%.exe}"
+  case "$path" in
+    *.[eE][xX][eE]) path=${path%.[eE][xX][eE]} ;;
+  esac
+  printf '%s' "$path"
 }
 
 # Print the normalized executable path of live Windows process $1, or return 1.
@@ -264,7 +267,12 @@ fm_win_command() {  # <winpid>
     *WINPID*) ;;
     *) return 2 ;;
   esac
-  out=$(printf '%s\n' "$table" | awk -v w="$winpid" '$4 == w { for (i = 8; i <= NF; i++) printf "%s%s", (i > 8 ? " " : ""), $i; exit }')
+  out=$(printf '%s\n' "$table" | awk -v w="$winpid" '$4 == w {
+    start = 8
+    if ($7 ~ /^[A-Z][a-z][a-z]$/ && $8 ~ /^[0-9]+$/) start = 9
+    for (i = start; i <= NF; i++) printf "%s%s", (i > start ? " " : ""), $i
+    exit
+  }')
   [ -n "$out" ] || return 1
   fm_win_normalize_command "$out"
 }
@@ -322,22 +330,41 @@ fm_win_agy_ls_pid() {
 # Walk Windows kernel ParentProcessId chain from this process up to root.
 # Needed when hooks (e.g. agy SessionStart/Stop) run without ANTIGRAVITY_LS_ADDRESS
 # and MSYS ps stops at PPID=1 across the cmd.exe/bash.exe boundary.
+# Bridges Cygwin /proc/<cygpid>/{ppid,winpid} (which preserves parent links across
+# MSYS2 fork+execve where intermediate fork-clone Win32 PIDs exit) to Win32
+# CreateToolhelp32Snapshot (which preserves native cmd.exe -> agy.EXE ancestry).
 fm_win_kernel_ancestry_pids() {
-  local py= cand winpid comm
-  for cand in python python3; do
-    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import ctypes' >/dev/null 2>&1; then
+  local py= cand win_local raw winpid exe comm seeds="" cpid=$$ wpid next_cpid
+  win_local=${LOCALAPPDATA:-${USERPROFILE:+$USERPROFILE/AppData/Local}}
+  win_local=${win_local//\\//}
+  for cand in python python3 \
+    ${win_local:+"$win_local/miniconda3/python.exe"} \
+    ${win_local:+"$win_local/miniconda3/envs/NodeEnv/python.exe"} \
+    ${win_local:+"$win_local/Programs/Python/Python313/python.exe"} \
+    ${win_local:+"$win_local/Programs/Python/Python312/python.exe"} \
+    ${win_local:+"$win_local/Programs/Python/Python311/python.exe"}; do
+    [ -n "$cand" ] || continue
+    if { command -v "$cand" >/dev/null 2>&1 || [ -x "$cand" ]; } \
+      && "$cand" -c 'import ctypes' >/dev/null 2>&1; then
       py=$cand
       break
     fi
   done
   [ -n "$py" ] || return 1
-  while IFS= read -r winpid; do
-    case "$winpid" in ''|*[!0-9]*|0) continue ;; esac
-    comm=$(fm_win_command "$winpid") || continue
-    fm_harness_process_matches "$comm" "$comm" || continue
-    printf '%s%s\n' "$FM_WIN_PID_PREFIX" "$winpid"
-    return 0
-  done < <("$py" -c '
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    [ -r "/proc/$cpid/winpid" ] || break
+    IFS= read -r wpid < "/proc/$cpid/winpid" 2>/dev/null || break
+    wpid=${wpid//[[:space:]]/}
+    case "$wpid" in ''|*[!0-9]*|0) break ;; esac
+    seeds="${seeds:+$seeds,}$wpid"
+    [ -r "/proc/$cpid/ppid" ] || break
+    IFS= read -r next_cpid < "/proc/$cpid/ppid" 2>/dev/null || break
+    next_cpid=${next_cpid//[[:space:]]/}
+    case "$next_cpid" in ''|*[!0-9]*|0|1) break ;; esac
+    [ "$next_cpid" != "$cpid" ] || break
+    cpid=$next_cpid
+  done
+  raw=$(FM_WIN_ANC_SEEDS="$seeds" "$py" -c '
 import ctypes, os
 from ctypes import wintypes
 class PE32W(ctypes.Structure):
@@ -358,20 +385,42 @@ procs = {}
 try:
     if k32.Process32FirstW(snap, ctypes.byref(pe)):
         while True:
-            procs[pe.th32ProcessID] = pe.th32ParentProcessID
+            procs[pe.th32ProcessID] = (pe.th32ParentProcessID, pe.szExeFile)
             if not k32.Process32NextW(snap, ctypes.byref(pe)):
                 break
 finally:
     k32.CloseHandle(snap)
-pid = os.getpid()
+self_pid = os.getpid()
+seeds = [self_pid]
+for s in os.environ.get("FM_WIN_ANC_SEEDS", "").split(","):
+    s = s.strip()
+    if s.isdigit():
+        seeds.append(int(s))
 seen = set()
-while pid and pid not in seen and pid in procs:
-    seen.add(pid)
-    ppid = procs[pid]
-    if ppid and ppid != pid:
-        print(ppid)
-    pid = ppid
-' 2>/dev/null | tr -d '\r')
+for start in seeds:
+    pid = start
+    while pid and pid not in seen and pid in procs:
+        seen.add(pid)
+        ppid, exe = procs[pid]
+        if pid != self_pid:
+            print(f"{pid}\t{exe}")
+        if not ppid or ppid == pid:
+            break
+        pid = ppid
+' 2>/dev/null) || return 1
+  raw=${raw//$'\r'/}
+  while IFS=$'\t' read -r winpid exe; do
+    case "$winpid" in ''|*[!0-9]*|0) continue ;; esac
+    comm=$(fm_win_normalize_command "$exe")
+    if [ -z "$comm" ] || ! fm_harness_process_matches "$comm" "$comm"; then
+      comm=$(fm_win_command "$winpid") || continue
+      fm_harness_process_matches "$comm" "$comm" || continue
+    fi
+    printf '%s%s\n' "$FM_WIN_PID_PREFIX" "$winpid"
+    return 0
+  done <<EOF
+$raw
+EOF
   return 1
 }
 
@@ -586,6 +635,24 @@ fm_proc_info() {  # <pid>
 _fm_proc_info_fields() {  # <pid>
   local pid=$1 rc=0 out comm args ppid
   FM_PROC_COMM='' FM_PROC_ARGS='' FM_PROC_PPID=''
+  if fm_win_boundary_applies && [ -z "${FM_PROC_ROOT_OVERRIDE:-}" ] \
+    && [ "$(type -t ps 2>/dev/null || true)" != function ]; then
+    [ -r "/proc/$pid/ppid" ] && [ -r "/proc/$pid/exename" ] || return 1
+    IFS= read -r ppid < "/proc/$pid/ppid" 2>/dev/null || return 1
+    IFS= read -r comm < "/proc/$pid/exename" 2>/dev/null || return 1
+    ppid=${ppid//[[:space:]]/}
+    case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+    args=''
+    if [ -r "/proc/$pid/cmdline" ]; then
+      local el
+      while IFS= read -r -d '' el; do
+        args="${args:+$args }$el"
+      done < "/proc/$pid/cmdline" || true
+    fi
+    [ -n "$args" ] || args=$comm
+    FM_PROC_COMM=$comm FM_PROC_ARGS=$args FM_PROC_PPID=$ppid
+    return 0
+  fi
   out=$(ps -o comm= -p "$pid" 2>/dev/null) || rc=$?
   case $rc in
     0) ;;
