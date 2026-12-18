@@ -168,6 +168,7 @@ The `/firstmate-dashboard` page (`bin/fm-dashboard.sh`) always shows the home it
 The optional local, gitignored `config/dashboard-homes` file adds other firstmate homes on this machine, one directory path per line, with `#` starting a comment line.
 A listed path that is not a firstmate home is reported on the page rather than skipped silently.
 The server listens on `127.0.0.1` port 8770 (`FM_DASHBOARD_PORT` overrides it) and only reads.
+A proxy such as `tailscale serve` needs its Host listed in `FM_DASHBOARD_ALLOW_HOSTS` (see the `bin/fm-dashboard.sh` header).
 The file is not inherited by secondmate homes.
 
 ## Artifact header (data/artifacts)

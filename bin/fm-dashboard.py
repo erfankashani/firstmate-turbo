@@ -797,6 +797,8 @@ def main():
             pass
     dashboard = Dashboard(os.environ.get("FM_HOME") or ROOT)
     hosts = {"127.0.0.1:%d" % args.port, "localhost:%d" % args.port}
+    extra = os.environ.get("FM_DASHBOARD_ALLOW_HOSTS", "")
+    hosts.update(h.strip() for h in extra.split(",") if h.strip())
     server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(dashboard, hosts))
     try:
         server.serve_forever()

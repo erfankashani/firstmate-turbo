@@ -8,6 +8,9 @@
 # The server (bin/fm-dashboard.py, which owns what it shows) binds 127.0.0.1 on
 # port 8770, or FM_DASHBOARD_PORT, and serves the home in FM_HOME. It writes
 # nothing into any home; its error log is ${TMPDIR:-/tmp}/fm-dashboard-<port>.log.
+# It answers only Host 127.0.0.1:<port> or localhost:<port>, plus any exact Host
+# values in FM_DASHBOARD_ALLOW_HOSTS (comma separated), for a proxy such as
+# `tailscale serve`. Read at server start, so stop and start to change it.
 set -eu
 
 die() { echo "fm-dashboard: $*" >&2; exit 1; }

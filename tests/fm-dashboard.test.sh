@@ -159,7 +159,7 @@ check() {  # <json> <jq-filter> <message>
 test_lifecycle_and_request_guards() {
   local out code first
   out=$(FM_HOME="$MAIN" "$DASH" status) && fail "status succeeds with no server"
-  out=$(FM_HOME="$MAIN" "$DASH" --no-open) || fail "start failed: $out"
+  out=$(FM_HOME="$MAIN" FM_DASHBOARD_ALLOW_HOSTS="mac.example.ts.net:8770, mac.example.ts.net" "$DASH" --no-open) || fail "start failed: $out"
   assert_equals "$URL/" "$out" "start prints the URL"
   first=$(FM_HOME="$MAIN" "$DASH" status) || fail "status after start"
   FM_HOME="$MAIN" "$DASH" start --no-open >/dev/null || fail "second start failed"
@@ -169,6 +169,12 @@ test_lifecycle_and_request_guards() {
 
   code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' -H 'Host: rebound.example' "$URL/api/state")
   assert_equals 403 "$code" "a foreign Host header is refused"
+  for first in mac.example.ts.net:8770 mac.example.ts.net; do
+    code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' -H "Host: $first" "$URL/api/state")
+    assert_equals 200 "$code" "listed Host $first is served"
+  done
+  code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' -H 'Host: mac.example.ts.net:9999' "$URL/api/state")
+  assert_equals 403 "$code" "a listed name on another port is refused"
   code=$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' "$URL/../state/ship-task.meta")
   assert_equals 404 "$code" "only the page and the API are served"
   curl -fsS --noproxy '*' "$URL/" >/dev/null || fail "the page is not served"
