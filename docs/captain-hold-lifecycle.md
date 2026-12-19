@@ -152,6 +152,12 @@ Scout teardown calls the read-only `verify` subcommand after checking for the re
 A keyed status decision opened after the last `complete` makes `verify` fail, and re-running `complete` is the repair.
 The `--force` path remains the explicit captain-approved discard escape hatch.
 
+### Hold choices
+
+A hold can offer choices and a recommended pick, which `bin/fm-captain-hold.sh --help` defines.
+`bin/fm-fleet-snapshot.sh --json` exposes them per held task as `hold_options` and `hold_recommend` (schema `fm-fleet-snapshot.v1`, additive).
+An answer moves the offered options into its resolution record and, when the captain picked one, records `Picked option: <key>`.
+
 ## Cleanup never closes a captain call
 
 The policy prefers holding the very work item a question gates.

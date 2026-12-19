@@ -21,8 +21,9 @@
 #
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
-#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD]
-#   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
+#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
+#     [--option <key>=<label>]... [--option-detail <key>=<text>]... [--recommend <key>]
+#   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release] [--option <key>]
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
@@ -58,6 +59,13 @@
 # `--until` records the captain's own deferral date through `tasks-axi hold
 # --until`, so a "revisit later" answer is stored as a date instead of a live
 # card.
+#
+# `--option` (repeatable) with `--recommend <key>` records the choices the hold
+# offers and the recommended pick, one `Captain hold options:` body line holding
+# base64 JSON in the hold-reason encoding; a re-hold replaces or drops it. Keys
+# are slugs, unique, and never `reconcile`. Answering moves the line into the
+# resolution record as `Offered options:`, and `answer --option <key>` (or a
+# keyed answer equal to an offered key) adds `Picked option: <key>` there.
 #
 # `answer` records the captain's exact words and resolves the call in the same
 # act. It requires a non-empty captain decision file of at most 8192 bytes.
@@ -595,14 +603,17 @@ closed_answer_replay_mode_compatible() {  # <mode> <task-body>
 # The record's label is what keeps an evidence-backed reconciliation from
 # reading as the captain's own words. Reconciliation modes carry evidence;
 # answer modes carry what the captain said.
-resolution_block() {  # <mode>
+resolution_block() {  # <mode> [picked-key] [offered-options]
   local label='Captain decision:'
   local selected='' lines
   case "$1" in
     reconciled|forge-closed|forge-released) label='Reconciliation evidence:' ;;
   esac
-  printf 'Resolution recorded by fm-captain-hold.\nDecision digest: %s\nResolution mode: %s\n\n%s\n%s\n' \
-    "$DECISION_DIGEST" "$1" "$label" "$DECISION_TEXT"
+  printf 'Resolution recorded by fm-captain-hold.\nDecision digest: %s\nResolution mode: %s\n' \
+    "$DECISION_DIGEST" "$1"
+  [ -z "${2:-}" ] || printf 'Picked option: %s\n' "$2"
+  [ -z "${3:-}" ] || printf 'Offered options: %s\n' "$3"
+  printf '\n%s\n%s\n' "$label" "$DECISION_TEXT"
   [ -f "$CONFIG/hold-answer-words" ] || return 0
   case "$1" in
     reconciled|forge-closed|forge-released) return 0 ;;
@@ -889,13 +900,68 @@ body_hold_set_timestamp() {  # <decoded-task-body>
     | head -1
 }
 
-write_hold_set_stamp() {  # <task-id> <shown-body> <timestamp> <preserve-existing-0-or-1>
-  local id=$1 body=$2 hold_set=$3 preserve=$4 existing new_body tmp
+# The active hold's options sit above every resolution record.
+body_hold_options() {  # <decoded-task-body>
+  printf '%s\n' "$1" \
+    | awk '/^Resolution recorded by / { exit } sub(/^Captain hold options: /, "") { print; exit }'
+}
+
+body_without_hold_options() {  # <decoded-task-body>
+  printf '%s\n' "$1" | awk '
+    /^Resolution recorded by / { records = 1 }
+    !records && /^Captain hold options: / { dropped = 1; next }
+    dropped && !NF { dropped = 0; next }
+    { dropped = 0; print }'
+}
+
+offered_option() {  # <encoded-options> <key>
+  [ -n "$1" ] && printf '%s' "${1#fm-hold-v1:}" \
+    | jq -Re --arg key "$2" '@base64d | fromjson | any(.options[]; .key == $key)' >/dev/null 2>&1
+}
+
+# The newest resolution record's picked option key, empty when it has none.
+recorded_pick() {  # <shown-body>
+  decode_shown_value "$1" | awk '
+    /^Resolution recorded by / { record = 1; next }
+    record && !NF { exit }
+    record && sub(/^Picked option: /, "") { print; exit }'
+}
+
+require_same_pick() {  # <task-id> <shown-body> <key>
+  [ -z "$3" ] || [ "$(recorded_pick "$2")" = "$3" ] \
+    || fail "task $1 records this answer without picked option $3"
+}
+
+# Encode the --option/--option-detail/--recommend rows, one TAB record each.
+encode_hold_options() {  # <option-rows> <detail-rows> <recommend>
+  local json
+  json=$(jq -cn --arg options "$1" --arg details "$2" --arg recommend "$3" '
+    def rows($text): $text | split("\n") | map(select(. != "") | capture("^(?<key>[^=]*)=(?<value>.*)$")
+      // error("expected <key>=<text>: " + .));
+    rows($options) as $o | rows($details) as $d
+    | ($o | map(.key)) as $keys
+    | if ($o | length) == 0 then error("--recommend and --option-detail need --option") else . end
+    | if any($o[]; (.key | test("^[A-Za-z0-9._-]+$") | not) or .key == "reconcile")
+      then error("option keys use A-Za-z0-9._- and are never reconcile") else . end
+    | if any(($o + $d)[]; .value | test("\\S") | not) then error("option text must not be empty") else . end
+    | if ($keys | unique | length) != ($keys | length) then error("duplicate option key") else . end
+    | if ($d | map(.key) | (unique | length) != length) then error("duplicate option detail") else . end
+    | if any($d[]; .key as $k | $keys | index($k) | not) then error("--option-detail names no option") else . end
+    | if ($keys | index($recommend)) == null then error("--recommend must name one of the options") else . end
+    | {options: [$o[] | . as $opt | {key: .key, label: .value}
+        + ([$d[] | select(.key == $opt.key) | {detail: .value}][0] // {})],
+       recommend: $recommend}') || return 1
+  fm_hold_reason_encode "$json"
+}
+
+write_hold_set_stamp() {  # <task-id> <shown-body> <timestamp> <preserve-existing-0-or-1> <encoded-options-or-empty>
+  local id=$1 body=$2 hold_set=$3 preserve=$4 options=$5 existing new_body tmp
   body=$(decode_shown_value "$body") \
     || fail "could not decode the existing body for $id"
   existing=$(body_hold_set_timestamp "$body")
   if [ "$preserve" = 1 ] && [ -n "$existing" ]; then
-    return 0
+    [ "$(body_hold_options "$body")" != "$options" ] || return 0
+    hold_set=$existing
   fi
   if [ -n "$existing" ]; then
     body=${body#"Captain hold set: $existing"}
@@ -904,7 +970,9 @@ write_hold_set_stamp() {  # <task-id> <shown-body> <timestamp> <preserve-existin
       $'\n'*) body=${body#$'\n'} ;;
     esac
   fi
+  body=$(body_without_hold_options "$body")
   new_body=$(printf 'Captain hold set: %s' "$hold_set")
+  [ -z "$options" ] || new_body=$(printf '%s\nCaptain hold options: %s' "$new_body" "$options")
   if [ -n "$body" ]; then
     new_body=$(printf '%s\n\n%s' "$new_body" "$body")
   fi
@@ -1169,6 +1237,7 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
+  local options='' details='' recommend='' stored_options=''
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1178,6 +1247,9 @@ command_hold() {
       --repo) shift; repo=${1:-} ;;
       --origin) shift; origin=${1:-} ;;
       --until) shift; until=${1:-} ;;
+      --option) shift; validate_one_line option "${1:-}"; options+=${1:-}$'\n' ;;
+      --option-detail) shift; validate_one_line option-detail "${1:-}"; details+=${1:-}$'\n' ;;
+      --recommend) shift; recommend=${1:-} ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -1188,6 +1260,10 @@ command_hold() {
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
   if [ -n "$origin" ]; then
     validate_slug origin-id "$origin"
+  fi
+  if [ -n "$options$details$recommend" ]; then
+    stored_options=$(encode_hold_options "$options" "$details" "$recommend") \
+      || fail "could not record the hold options"
   fi
   if [ -n "$until" ]; then
     case "$until" in
@@ -1250,7 +1326,7 @@ command_hold() {
   fi
   task_show_or_fail "$id" "task $id disappeared before recording its hold-set stamp"
   original_body=$(show_field "$show" body)
-  write_hold_set_stamp "$id" "$(show_field "$show" body)" "$hold_set" "$preserve_hold_set"
+  write_hold_set_stamp "$id" "$(show_field "$show" body)" "$hold_set" "$preserve_hold_set" "$stored_options"
   task_show_or_fail "$id" "task $id disappeared while recording its hold-set stamp"
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id did not retain its hold-set stamp"
@@ -1285,10 +1361,12 @@ command_hold() {
 # preserving the previous body below it and archiving the pristine original.
 # Successful closure removes the stamp to restore resolution-first ordering.
 write_resolution_record() {  # <task-id> <mode> <shown-body>
-  local id=$1 mode=$2 body=$3 new_body tmp hold_set
-  new_body=$(resolution_block "$mode")
+  local id=$1 mode=$2 body=$3 pick=${4:-} new_body tmp hold_set options
   body=$(decode_shown_value "$body") \
     || fail "could not decode the existing body for $id"
+  options=$(body_hold_options "$body")
+  [ -z "$options" ] || body=$(body_without_hold_options "$body")
+  new_body=$(resolution_block "$mode" "$pick" "$options")
   hold_set=$(body_hold_set_timestamp "$body")
   if [ -n "$hold_set" ]; then
     body=${body#"Captain hold set: $hold_set"}
@@ -1388,13 +1466,14 @@ remove_interrupted_answer_stamp() {  # <task-id>
 }
 
 command_answer() {
-  local id=${1:-} decision_file='' release=0 show state hold_kind body outcome recorded_mode occurrence
+  local id=${1:-} decision_file='' release=0 show state hold_kind body outcome recorded_mode occurrence pick=''
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --decision-file) shift; decision_file=${1:-} ;;
       --release) release=1 ;;
+      --option) shift; pick=${1:-}; validate_slug option "$pick" ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -1425,6 +1504,7 @@ command_answer() {
       # An exact compatible retry is an idempotent no-op; drift is rejected.
       [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ] \
         || fail "captain-held task $id records a different captain decision"
+      require_same_pick "$id" "$body" "$pick"
       recorded_mode=$(recorded_resolution_mode "$body" || true)
       closed_answer_replay_mode_compatible "$recorded_mode" "$body" \
         || fail "task $id records this resolution with mode ${recorded_mode:-unknown}; it is not a captain-answer replay"
@@ -1445,7 +1525,9 @@ command_answer() {
     # this really was the captain's item rather than ordinary finished work.
     [ "$hold_kind" = captain ] \
       || fail "task $id was never held for the captain; nothing to record an answer on"
-    write_resolution_record "$id" repaired "$body"
+    [ -z "$pick" ] || offered_option "$(body_hold_options "$(decode_shown_value "$body")")" "$pick" \
+      || fail "task $id offers no option $pick"
+    write_resolution_record "$id" repaired "$body" "$pick"
     remove_interrupted_answer_stamp "$id"
     task_show "$id" || fail "task $id disappeared while recording the answer"
     show=$TASK_SHOW_OUTPUT
@@ -1472,6 +1554,7 @@ command_answer() {
         answered|routed) [ "$release" = 0 ] || fail "task $id records this answer as a close; retry without --release" ;;
         *) fail "task $id records this resolution with mode ${recorded_mode:-unknown}; it is not a captain-answer replay" ;;
       esac
+      require_same_pick "$id" "$body" "$pick"
       if ! close_answered "$id" "$release"; then
         fail "could not close answered captain-held task $id"
       fi
@@ -1480,7 +1563,9 @@ command_answer() {
       printf '%s: %s\n' "$outcome" "$id"
       return 0
     fi
-    write_resolution_record "$id" "$outcome" "$body"
+    [ -z "$pick" ] || offered_option "$(body_hold_options "$(decode_shown_value "$body")")" "$pick" \
+      || fail "task $id offers no option $pick"
+    write_resolution_record "$id" "$outcome" "$body" "$pick"
     if ! close_answered "$id" "$release"; then
       fail "could not close answered captain-held task $id"
     fi
@@ -1501,6 +1586,7 @@ command_answer() {
       || fail "task $id records a different captain decision with mode ${recorded_mode:-unknown}"
     [ "$recorded_mode" = released ] && [ "$release" = 1 ] \
       || fail "task $id records this answer with mode ${recorded_mode:-unknown}; replay requires matching --release"
+    require_same_pick "$id" "$body" "$pick"
     remove_interrupted_answer_stamp "$id"
     publish_parent_resolution_then_retire "$id" $((occurrence - 1)) released
     printf 'released: %s\n' "$id"
@@ -1608,6 +1694,7 @@ command_answers() {
   local origin='' source='' row rest key answer label mode id show state hold_kind body digest legacy_digest legacy_key
   local recorded_digest recorded_mode occurrence tmp err closed=0 skipped=0 reason release_flag tab=$'\t'
   local resolve_rc
+  local -a pick_args=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --source) shift; source=${1:-} ;;
@@ -1742,8 +1829,11 @@ command_answers() {
       skipped=$((skipped + 1))
       continue
     fi
+    pick_args=()
+    ! offered_option "$(body_hold_options "$(decode_shown_value "$body")")" "$answer" \
+      || pick_args=(--option "$answer")
     # shellcheck disable=SC2086  # release_flag is empty or a single literal flag.
-    if "$0" answer "$id" --decision-file "$tmp" $release_flag </dev/null >/dev/null 2>"$err"; then
+    if "$0" answer "$id" --decision-file "$tmp" $release_flag "${pick_args[@]+"${pick_args[@]}"}" </dev/null >/dev/null 2>"$err"; then
       # A parent-channel delivery problem is reported on stderr by the answer
       # path even when the close succeeded; keep it visible.
       [ ! -s "$err" ] || cat "$err" >&2
