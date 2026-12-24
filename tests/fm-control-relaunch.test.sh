@@ -3230,6 +3230,74 @@ test_relaunch_moves_a_drifted_item_back_in_flight() {
   pass "relaunch heals an item that drifted out of In flight while the task stayed live"
 }
 
+hold_backlog_item() {  # <case-dir> <id> <captain|external>
+  tasks-axi hold "$2" --reason "merge decision pending" --kind "$3" --file "$1/home/data/backlog.md" >/dev/null \
+    || fail "could not hold $2"
+}
+
+test_relaunch_of_a_captain_held_lane_keeps_its_hold() {
+  local dir out rc=0
+  if ! command -v tasks-axi >/dev/null 2>&1 || ! fm_tasks_axi_compatible; then
+    pass "skipped: no compatible tasks-axi, so the backlog gate is inert"
+    return 0
+  fi
+  dir=$(new_case held-own rl44)
+  add_ship_task "$dir" rl44 claude
+  seed_backlog "$dir" rl44 in_flight
+  hold_backlog_item "$dir" rl44 captain
+  out=$(run_control "$dir" rl44 relaunch --note "picking the work back up") || rc=$?
+  expect_code 0 "$rc" "a captain-held lane must relaunch itself"$'\n'"$out"
+  [ "$(backlog_state "$dir" rl44)" = in_flight ] || fail "relaunch moved the held item"
+  tasks-axi show rl44 --file "$dir/home/data/backlog.md" | grep -q 'hold_kind: *captain' \
+    || fail "relaunch dropped the captain hold"
+  pass "fm-control relaunch: a captain-held in-flight lane relaunches with its hold untouched"
+}
+
+test_relaunch_refused_by_the_backlog_gate_leaves_the_old_agent_running() {
+  local dir out rc=0
+  if ! command -v tasks-axi >/dev/null 2>&1 || ! fm_tasks_axi_compatible; then
+    pass "skipped: no compatible tasks-axi, so the backlog gate is inert"
+    return 0
+  fi
+  dir=$(new_case held-ext rl45)
+  add_ship_task "$dir" rl45 claude
+  seed_backlog "$dir" rl45 in_flight
+  hold_backlog_item "$dir" rl45 external
+  out=$(run_control "$dir" rl45 relaunch --note "picking the work back up") || rc=$?
+  expect_code 1 "$rc" "a gate-refused relaunch must fail"
+  assert_contains "$out" "not dispatchable" "the refusal names the gate"
+  [ "$(cat "$dir/fake/command")" = claude ] \
+    || fail "a gate-refused relaunch must leave the old agent running"
+  pass "fm-control relaunch: the backlog gate refuses before the old agent is stopped"
+}
+
+test_park_resume_of_a_captain_held_lane_relaunches_it() {
+  local dir out rc=0
+  if ! command -v tasks-axi >/dev/null 2>&1 || ! fm_tasks_axi_compatible; then
+    pass "skipped: no compatible tasks-axi, so the backlog gate is inert"
+    return 0
+  fi
+  dir=$(new_case park-held rl46)
+  add_ship_task "$dir" rl46 claude
+  seed_backlog "$dir" rl46 in_flight
+  hold_backlog_item "$dir" rl46 captain
+  printf '%s\n' pr=https://github.com/o/r/pull/1 head=abc123 parked_at=1 slot_leased= \
+    > "$dir/home/state/rl46.review-park"
+  mkdir -p "$dir/user-home"
+  out=$(env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_SOCKET_PATH \
+    -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID \
+    PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' FM_SPAWN_NO_GUARD=1 \
+    FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 FM_CONTROL_LAUNCH_WAIT=0.05 \
+    FM_PARK_CONTROL_BIN="$CONTROL" "$ROOT/bin/fm-park.sh" resume rl46 --trigger "new review feedback" 2>&1) || rc=$?
+  expect_code 0 "$rc" "park resume of a captain-held lane must relaunch it"$'\n'"$out"
+  assert_contains "$out" "relaunched rl46" "resume reports the relaunch"
+  [ ! -e "$dir/home/state/rl46.review-park" ] || fail "the park record survived a successful resume"
+  tasks-axi show rl46 --file "$dir/home/data/backlog.md" | grep -q 'hold_kind: *captain' \
+    || fail "park resume dropped the captain hold"
+  pass "fm-park resume: a review-parked captain-held lane relaunches with its hold untouched"
+}
+
 test_away_branch_relaunch_accepts_existing_dispatchable_items() {
   local dir id out rc state
   command -v tasks-axi >/dev/null 2>&1 || {
@@ -3416,3 +3484,6 @@ test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it
 test_relaunch_moves_a_drifted_item_back_in_flight
 test_away_branch_relaunch_accepts_existing_dispatchable_items
+test_relaunch_of_a_captain_held_lane_keeps_its_hold
+test_relaunch_refused_by_the_backlog_gate_leaves_the_old_agent_running
+test_park_resume_of_a_captain_held_lane_relaunches_it

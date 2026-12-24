@@ -800,8 +800,8 @@ fm_backlog_meta_spawn_gen_optional() {  # <meta> <state>
 }
 
 # Judges the row fm_backlog_row_probe just read. FM_BACKLOG_WARM_RESUME=1 (set by
-# fm-spawn) marks a resume of a session the warm window ended: the same task
-# continuing, so a captain hold does not refuse it and stays in place.
+# fm-spawn --relaunch and fm-control's relaunch preflight) marks the same task's
+# own lane continuing, so a captain hold does not refuse it and stays in place.
 fm_backlog_row_dispatchable() {
   case "$1" in
     in_flight\ no\ no|queued\ no\ no) return 0 ;;
