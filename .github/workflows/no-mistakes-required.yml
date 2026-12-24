@@ -6,7 +6,6 @@ on:
     types: [opened, edited, synchronize, reopened]
     branches:
       - main
-      - turbo
 
 permissions:
   contents: read
