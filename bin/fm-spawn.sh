@@ -5159,12 +5159,10 @@ herdr_projection_existing_meta_allows_flat() { # <meta>
 # a live pane. The authoritative mutation still runs under the meta lock below.
 BACKLOG_TRANSITION=0
 BACKLOG_ROW_STATE=
-# Read now: publishing the replacement record mints a new spawn_gen, which
-# retires the warm record.
+# A relaunch continues the task's own in-flight lane, so a captain hold does
+# not refuse it and stays in place; a fresh dispatch of a held task is refused.
 FM_BACKLOG_WARM_RESUME=0
-if [ "$RELAUNCH" -eq 1 ] && [ "$(fm_warm_phase "$STATE" "$ID")" = ended ]; then
-  FM_BACKLOG_WARM_RESUME=1
-fi
+[ "$RELAUNCH" -ne 1 ] || FM_BACKLOG_WARM_RESUME=1
 if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
   BACKLOG_TRANSITION=1
   if fm_backlog_row_probe "$DATA" "$ID"; then

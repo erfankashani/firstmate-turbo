@@ -317,18 +317,26 @@ for report in 'needs-decision [key=way]: merge?' 'done: PR ready' 'working: half
 done
 pass "a captain-held warm-ended task resumes and keeps its hold"
 
-refused() {  # <case-dir> <what>
-  local out
-  printf zsh > "$1/fake/command"
-  out=$(run "$1" fm-spawn.sh t1 --relaunch) && fail "$2 was launched: $out"
-  assert_contains "$out" 'not dispatchable' "$2 is refused"
-  assert_equals 0 "$(relaunched "$1")" "$2: nothing is launched"
+refused() {  # <case-dir> <what> [spawn args...]
+  local out dir=$1 what=$2
+  shift 2
+  printf zsh > "$dir/fake/command"
+  out=$(run "$dir" fm-spawn.sh t1 "$@") && fail "$what was launched: $out"
+  assert_contains "$out" 'not dispatchable' "$what is refused"
+  assert_equals 0 "$(relaunched "$dir")" "$what: nothing is launched"
 }
 dir=$(on held-live)
 hold "$dir" captain
-refused "$dir" "a held task the warm window did not close"
+before=$(row "$dir")
+printf zsh > "$dir/fake/command"
+out=$(run "$dir" fm-spawn.sh t1 --relaunch) || fail "a captain-held lane's own relaunch was refused: $out"
+assert_equals 1 "$(relaunched "$dir")" "the held lane's relaunch launches"
+assert_equals "$before" "$(row "$dir")" "and the hold is left as it was"
+# A fresh dispatch carries no resume flag, so the gate refuses a held row.
+bash -c '. "$1/bin/fm-backlog-transition-lib.sh"; FM_BACKLOG_ROW_HOLD_KIND=captain; unset FM_BACKLOG_WARM_RESUME; ! fm_backlog_row_dispatchable "in_flight yes no"' _ "$ROOT" \
+  || fail "a fresh dispatch of a captain-held task passed the gate"
 dir=$(on held-other 'done: PR ready' 200000 3400)
 hold "$dir" external
 close_warm "$dir"
-refused "$dir" "a warm-ended task held for another reason"
-pass "other held relaunches are still refused"
+refused "$dir" "a relaunch of a task held for another reason" --relaunch
+pass "a held lane relaunches itself; fresh and other-held dispatches are still refused"

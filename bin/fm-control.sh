@@ -1304,6 +1304,23 @@ record_note() {
   esac
 }
 
+# Judge the backlog gate fm-spawn --relaunch will apply, before anything is
+# stopped, so a refusal cannot leave the task without an agent.
+relaunch_backlog_preflight() {
+  local config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+  if ! declare -F fm_backlog_row_dispatchable >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-tasks-axi-lib.sh
+    . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+    # shellcheck source=bin/fm-backlog-transition-lib.sh
+    . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+  fi
+  fm_backlog_transition_applies "$config" "$DATA" "$KIND" || return 0
+  fm_backlog_row_probe "$DATA" "$ID" \
+    || die "task $ID's backlog item cannot be read (${FM_BACKLOG_ROW_ERROR:-not found}); refusing to relaunch and leave no agent"
+  FM_BACKLOG_WARM_RESUME=1 fm_backlog_row_dispatchable "$FM_BACKLOG_ROW_STATE" \
+    || die "this home's backlog item $ID is not dispatchable in state $FM_BACKLOG_ROW_STATE; refusing to relaunch before its agent is stopped"
+}
+
 do_relaunch() {
   local exit_result state note_line
   local -a spawn_args
@@ -1337,6 +1354,7 @@ do_relaunch() {
     note_line="note=none"
   fi
   safe_checkpoint
+  relaunch_backlog_preflight
   cp -p "$META" "$META_PRIOR" || die "could not preserve task $ID's durable record before relaunching"
   RELAUNCH_ACTIVE=1
   journal_write checkpoint "${CHECKPOINT_LINES[@]}" "$note_line"
