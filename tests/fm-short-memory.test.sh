@@ -261,16 +261,16 @@ outcome() {  # <task> <done|failed|working> <epoch>
 test_busy_day_gates() {
   fresh_home
   fm_short_memory_config "$CONFIG"
-  outcome a done 100
-  outcome b failed 101
-  outcome c done 102
-  outcome d working 103
+  outcome a 'done' 100
+  outcome b 'failed' 101
+  outcome c 'done' 102
+  outcome d 'working' 103
   fm_short_memory_busy_due 900 150000 || fail "every gate is met but the busy day is not due"
   ! fm_short_memory_busy_due 899 150000 || fail "a short quiet spell alone must block"
   ! fm_short_memory_busy_due 900 149999 || fail "a small context alone must block"
-  outcome c working 102
+  outcome c 'working' 102
   ! fm_short_memory_busy_due 900 150000 || fail "two finished tasks alone must block"
-  outcome c done 102
+  outcome c 'done' 102
   printf '101\treset\tcleared with 0 open item(s) recorded\n' > "$STATE/.short-memory.log"
   assert_equals "c" "$(fm_short_memory_finished_since "$(fm_short_memory_last_reset)")" "only tasks after the last reset count"
   ! fm_short_memory_busy_due 900 150000 || fail "tasks finished before the last reset must not count"
@@ -285,7 +285,7 @@ test_brief_fields() {
   usage() { jq -cn --argjson n "$1" '{type:"assistant",message:{usage:{input_tokens:$n}}}'; }
   usage 180000 > "$transcript_dir/old.jsonl"
   printf 'window=fm-other\nharness=claude\n' > "$STATE/other.meta"
-  outcome fin-one done "$(($(date +%s) + 1))"
+  outcome fin-one 'done' "$(($(date +%s) + 1))"
   NOTE_TEXT=$'Waiting on the export decision.\nTHEME: export pipeline\nPROMISE: send the numbers tonight'
   FM_SHORT_MEMORY_TRIGGER=busy FM_SHORT_MEMORY_QUIET=960 run_reset || fail "reset refused: $(cat "$TMP_ROOT/err")"
   usage 22000 > "$transcript_dir/new.jsonl"
