@@ -172,7 +172,7 @@ end
 # fork variables unset, and needed jobs successful. Short keys: event, action,
 # label (the label an event adds), labels (comma-separated labels on the PR),
 # association, head (head repository), number, run_id, skip_push, skip_macos,
-# needs (success, failure, or cancelled: the needed jobs' results that job
+# base (the PR base branch), needs (success, failure, or cancelled: the needed jobs' results that job
 # conditions and the Full suite verdict read), outcome (how every job that runs
 # concludes, read only by published_checks). A push event clears the PR fields,
 # which GitHub leaves empty there. Each resolver prepends this.
@@ -183,7 +183,7 @@ def simulated_context(workflow_name, overrides)
     "event" => "pull_request", "action" => "synchronize", "label" => "",
     "labels" => "", "association" => "NONE", "head" => "contributor/firstmate",
     "number" => "108", "run_id" => "900001", "skip_push" => "", "skip_macos" => "",
-    "needs" => "success", "outcome" => "success", "ref" => "main",
+    "needs" => "success", "outcome" => "success", "ref" => "main", "base" => "main",
   }
   if overrides.any? { |pair| pair == "event=push" }
     o.merge!("action" => "", "association" => "", "head" => "", "number" => "")
@@ -205,6 +205,7 @@ def simulated_context(workflow_name, overrides)
     "github.event.pull_request.number" => o["number"],
     "github.run_id" => o["run_id"],
     "github.ref_name" => o["ref"],
+    "github.base_ref" => o["base"],
     "vars.FM_CI_SKIP_PUSH" => o["skip_push"],
     "vars.FM_CI_SKIP_MACOS" => o["skip_macos"],
     "needs.status" => o["needs"],
@@ -332,7 +333,7 @@ puts YAML.load_file(ARGV[0]).fetch("jobs").fetch(ARGV[1]).fetch("timeout-minutes
 # must join a tier, and a job-level value outside these tiers is exactly the
 # one-off number the policy removed.
 FAST_TIER_JOBS='test-coverage invariants tests-timing-aggregate full-suite'
-NORMAL_TIER_JOBS='lint tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial macos-stock-bash'
+NORMAL_TIER_JOBS='lint tests-changed tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial macos-stock-bash'
 HEAVY_TIER_JOBS='tests-herdr tests-hc'
 
 # Print the one timeout every listed job shares; fail on any disagreement.
@@ -353,6 +354,11 @@ tier_timeout() {  # <tier> <job>...
 }
 
 # Print every job id in the workflow, one per line.
+# Jobs a full run executes: every job except the turbo change-only one.
+full_run_jobs() {
+  workflow_jobs | grep -vx tests-changed
+}
+
 workflow_jobs() {
   ruby -ryaml -e 'puts YAML.load_file(ARGV[0]).fetch("jobs").keys' "$CI_WORKFLOW"
 }
@@ -446,7 +452,7 @@ test_outside_pr_without_label_runs_only_quick_checks() {
 # verdict then follows the lanes.
 test_full_ci_label_runs_the_whole_suite() {
   local all actual out
-  all=$(workflow_jobs | tr '\n' ' ') || fail "could not list ci.yml jobs"
+  all=$(full_run_jobs | tr '\n' ' ') || fail "could not list ci.yml jobs"
   actual=$(jobs_running_under action=labeled label=full-ci labels=full-ci | tr '\n' ' ') \
     || fail "could not resolve full-ci label jobs"
   [ "$actual" = "$all" ] || fail "adding full-ci must run every job, ran: $actual"
@@ -463,10 +469,29 @@ test_full_ci_label_runs_the_whole_suite() {
   pass "the full-ci label and later pushes run every job, and the verdict follows the lanes"
 }
 
+# Turbo change-only CI: a trusted PR into turbo runs lint, the cheap guards and
+# the changed tests only; the full-ci label restores the whole suite.
+test_turbo_pr_runs_change_only() {
+  local actual
+  actual=$(jobs_running_under base=turbo association=OWNER | tr '\n' ' ') \
+    || fail "could not resolve turbo PR jobs"
+  [ "$actual" = "lint test-coverage tests-changed invariants full-suite " ] \
+    || fail "a turbo PR must run only lint, guards, tests-changed and the verdict, ran: $actual"
+  actual=$(jobs_running_under base=turbo association=OWNER labels=full-ci | tr '\n' ' ') \
+    || fail "could not resolve labelled turbo PR jobs"
+  [ "$actual" = "$(full_run_jobs | tr '\n' ' ')" ] \
+    || fail "a full-ci turbo PR must run the full suite, ran: $actual"
+  actual=$(jobs_running_under event=schedule | tr '\n' ' ') \
+    || fail "could not resolve scheduled jobs"
+  [ "$actual" = "$(full_run_jobs | tr '\n' ' ')" ] \
+    || fail "the scheduled run must run the full suite, ran: $actual"
+  pass "a turbo PR runs change-only CI; full-ci and the schedule run the full suite"
+}
+
 # DOP-167: main, own branches and write-access authors run everything as today.
 test_trusted_runs_are_unchanged() {
   local all context actual out
-  all=$(workflow_jobs | tr '\n' ' ') || fail "could not list ci.yml jobs"
+  all=$(full_run_jobs | tr '\n' ' ') || fail "could not list ci.yml jobs"
   for context in event=push association=OWNER association=MEMBER association=COLLABORATOR head=kunchenguid/firstmate; do
     actual=$(jobs_running_under "$context" | tr '\n' ' ') || fail "could not resolve jobs for $context"
     [ "$actual" = "$all" ] || fail "$context must run every job as before, ran: $actual"
@@ -521,6 +546,7 @@ test_unrelated_label_never_masks_an_earlier_failure() {
     # conclusion, so the label run below has a real failure to mask.
     while IFS=$'\t' read -r name conclusion; do
       case "$expect:$name" in
+        all-failed:'Behavior changed tests') want=skipped ;;
         all-failed:*) want=failure ;;
         waiting:'Full suite') want=failure ;;
         waiting:'Test coverage guard'|waiting:'Repo invariants') want=success ;;
@@ -641,7 +667,7 @@ LANES
 # removes only the macOS job. A "-" in the table means the variable is unset.
 test_fork_skip_variables_are_opt_in() {
   local all event skip_push skip_macos expected want actual
-  all=$(workflow_jobs) || fail "could not list ci.yml jobs"
+  all=$(full_run_jobs) || fail "could not list ci.yml jobs"
   printf '%s\n' "$all" | grep -qx macos-stock-bash \
     || fail "the macOS job is missing from ci.yml, so the table below would prove nothing"
   while read -r event skip_push skip_macos expected; do
@@ -797,6 +823,7 @@ test_main_pushes_keep_only_the_newest_run
 test_only_the_full_ci_label_joins_the_pr_group
 test_outside_pr_without_label_runs_only_quick_checks
 test_full_ci_label_runs_the_whole_suite
+test_turbo_pr_runs_change_only
 test_trusted_runs_are_unchanged
 test_unrelated_label_starts_no_job
 test_late_unrelated_label_run_never_masks_a_full_ci_pass
