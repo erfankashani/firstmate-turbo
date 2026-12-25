@@ -134,6 +134,17 @@ pass() {
   printf 'ok - %s\n' "$1"
 }
 
+# fm_skip_on_macos <reason>
+# For a case that fails on macOS only for an OS reason (no GNU timeout, stock
+# Bash 3.2, a timing race): on macOS print a visible `skip - ` line and return 0
+# so the case ends with `fm_skip_on_macos "<reason>" && return 0`; elsewhere
+# return 1 and the case runs in full. The skip prints no `ok - ` line, so it
+# never counts as a pass.
+fm_skip_on_macos() {
+  [ "$(uname -s)" = Darwin ] || return 1
+  printf 'skip - %s (skipped on macOS)\n' "$1"
+}
+
 # fm_test_run <test-function>...
 # Print a TAP plan 1..N derived from the function names (N is $#), run each
 # function (each must emit exactly one `ok - ` line via pass), then print
