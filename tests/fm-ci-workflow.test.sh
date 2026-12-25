@@ -546,7 +546,7 @@ test_unrelated_label_never_masks_an_earlier_failure() {
     # conclusion, so the label run below has a real failure to mask.
     while IFS=$'\t' read -r name conclusion; do
       case "$expect:$name" in
-        all-failed:'Behavior changed tests') want=skipped ;;
+        all-failed:'Behavior changed tests'*) want=skipped ;;
         all-failed:*) want=failure ;;
         waiting:'Full suite') want=failure ;;
         waiting:'Test coverage guard'|waiting:'Repo invariants') want=success ;;

@@ -42,6 +42,9 @@
 #                   Every other selection uses serial weights alone.
 #                   Equal weights are ordered by path under LC_ALL=C.
 #   --base <ref>    with --changed, compare against this ref (default: bin/fm-changed-base.sh)
+#   --shard <k>/<n> with --changed, keep only shard k of the selection split into
+#                   n by CI hint weight (longest first, least-loaded shard), so n
+#                   runners cover the selection once between them.
 #   --exclude-family <name>
 #                   drop scripts whose primary family matches <name> after selection
 #                   (repeatable; portable CI lanes exclude real-herdr-gated so the
@@ -182,6 +185,7 @@ AGGREGATE_OUT=
 FAMILY=
 LANE=
 BASE_REF=
+SHARD=
 JSON_PATH=
 SCRIPTS=()
 EXCLUDE_FAMILIES=()
@@ -1809,6 +1813,27 @@ families_for_changed_path() {
   esac
 }
 
+# Keep shard <k> of <n> of SCRIPTS: longest hint first onto the least-loaded
+# shard, so the n shards are a complete, disjoint split of the selection.
+keep_changed_shard() {
+  local spec=$1 k n kept s
+  k=${spec%%/*} n=${spec#*/}
+  case "$spec" in */*) ;; *) k= ;; esac
+  case "$k" in *[!0-9]*|'') die "--shard needs <k>/<n>, got: $spec" ;; esac
+  case "$n" in *[!0-9]*|'') die "--shard needs <k>/<n>, got: $spec" ;; esac
+  [ "$k" -ge 1 ] && [ "$k" -le "$n" ] || die "--shard needs 1 <= k <= n, got: $spec"
+  kept=$(printf '%s\n' "${SCRIPTS[@]+"${SCRIPTS[@]}"}" | awk -v fallback="$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS" '
+    NR == FNR { if (NF) { hint[$1] = $2 }; next }
+    NF { printf "%d\t%s\n", ($1 in hint) ? hint[$1] : fallback, $1 }
+  ' <(portable_serial_weight_hints) - | LC_ALL=C sort -t "$(printf '\t')" -k1,1nr -k2,2 | awk -F '\t' -v k="$k" -v n="$n" '
+    { best = 1; for (i = 2; i <= n; i++) if (load[i] + 0 < load[best] + 0) best = i
+      load[best] += $1; if (best == k) print $2 }')
+  SCRIPTS=()
+  while IFS= read -r s; do
+    [ -n "$s" ] && SCRIPTS+=("$s")
+  done <<<"$kept"
+}
+
 select_changed() {
   local base=$1 path entry fam script_name s
   local -a wanted_families=()
@@ -2036,6 +2061,11 @@ while [ "$#" -gt 0 ]; do
       MODE=changed
       shift
       ;;
+    --shard)
+      [ "$#" -gt 1 ] || die "--shard requires <k>/<n>"
+      SHARD=$2
+      shift 2
+      ;;
     --base)
       [ "$#" -gt 1 ] || die "--base requires a git ref"
       BASE_REF=$2
@@ -2229,6 +2259,8 @@ if [ -n "${MODE:-}" ] && [ "$LIST_ONLY" -eq 0 ] && [ "$LIST_SCHEDULED" -eq 0 ]; 
   refuse_primary_checkout_for_task
 fi
 
+[ -z "$SHARD" ] || [ "${MODE:-}" = changed ] || die "--shard requires --changed"
+
 case "${MODE:-}" in
   all)
     select_all
@@ -2249,6 +2281,10 @@ case "${MODE:-}" in
   changed)
     select_changed "$BASE_REF"
     SELECTION_DESC="changed:base=$BASE_REF"
+    if [ -n "$SHARD" ]; then
+      keep_changed_shard "$SHARD"
+      SELECTION_DESC="$SELECTION_DESC:shard=$SHARD"
+    fi
     ;;
   scripts)
     # Normalize and re-add through add_script for consistent paths.

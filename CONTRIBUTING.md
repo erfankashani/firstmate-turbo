@@ -38,7 +38,7 @@ Until then the `Full suite` check fails with a message naming the label; that is
 Adding the label runs the full suite, and every later push to that pull request runs it again.
 This keeps the repository's public CI within GitHub's limit on jobs running at once, while no-mistakes already reviews, tests, and lints your change locally.
 Pull requests from this repository's own branches or from authors with write access run the full suite without the label.
-On the turbo fork, a pull request into `turbo` runs change-only CI: lint on the changed files and `bin/fm-test-run.sh --changed` on Linux.
+On the turbo fork, a pull request into `turbo` runs change-only CI: lint on the changed files and `bin/fm-test-run.sh --changed` on Linux, split across parallel runners with `--shard`.
 The `full-ci` label, a push, and the nightly schedule run the full suite.
 
 See the [no-mistakes quick start](https://kunchenguid.github.io/no-mistakes/start-here/quick-start/) for the full first-run walkthrough.

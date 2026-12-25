@@ -567,6 +567,56 @@ test_changed_workflow_selects_workflow_contract_tests() {
   pass "a workflow edit selects the workflow contract tests and other .github files fall back to the family"
 }
 
+# --changed --shard <k>/<n> splits one selection across n runners: every
+# selected script lands in exactly one shard, and the longest hint is placed
+# first so it does not share a runner with the rest.
+test_changed_shards_partition_the_selection() {
+  local tmp repo full union shard k spec out
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-changed-shard.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$repo/bin/fm-timeout-lib.sh"
+  printf 'path\tduration_ms\ntests/fm-brief.test.sh\t900000\n' >"$repo/tests/fm-test-ci-timings.tsv"
+  git -C "$repo" add .
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm timings
+
+  printf '\n' >>"$repo/CONTRIBUTING.md"
+  full=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD | LC_ALL=C sort)
+  [ "$(printf '%s\n' "$full" | wc -l | tr -d ' ')" -ge 3 ] \
+    || fail "the fixture change must select several scripts, got: $full"
+
+  union=
+  for k in 1 2 3; do
+    shard=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD --shard "$k/3")
+    [ -n "$shard" ] || fail "shard $k/3 of a multi-script selection is empty"
+    union="$union$shard"$'\n'
+  done
+  [ "$(printf '%s' "$union" | LC_ALL=C sort)" = "$full" ] \
+    || fail "the 3 shards must hold every selected script exactly once, got: $union"
+
+  shard=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD --shard 1/3)
+  [ "$shard" = "tests/fm-brief.test.sh" ] \
+    || fail "the longest-hinted script must get the first shard to itself, got: $shard"
+  shard=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD --shard 1/1 | LC_ALL=C sort)
+  [ "$shard" = "$full" ] || fail "--shard 1/1 must keep the whole selection"
+
+  out=$(cd "$repo" && bin/fm-test-run.sh --changed --base HEAD --shard 1/3 2>&1) \
+    || fail "a sharded changed run failed: $out"
+  assert_contains "$out" "FM_TEST_SUMMARY total=1 " "a sharded run must execute only its own shard"
+
+  for spec in 3 x/3 1/ 0/3 4/3; do
+    if (cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD --shard "$spec") >/dev/null 2>&1; then
+      fail "--shard $spec must be refused"
+    fi
+  done
+  if (cd "$repo" && bin/fm-test-run.sh --list --all --shard 1/3) >/dev/null 2>&1; then
+    fail "--shard without --changed must be refused"
+  fi
+
+  rm -rf "$tmp"
+  pass "changed shards split the selection completely and disjointly, longest hint first"
+}
+
 # Exercise begin/end markers from real fixture processes to prove the automatic
 # changed-suite default and its explicit serial override.
 test_changed_uses_bounded_automatic_concurrency() {
@@ -2181,6 +2231,7 @@ test_changed_dependency_selection_and_unmapped_failure
 test_changed_bin_reference_selects_per_script_not_per_family
 test_changed_configuration_doc_selects_by_section
 test_changed_workflow_selects_workflow_contract_tests
+test_changed_shards_partition_the_selection
 test_changed_uses_bounded_automatic_concurrency
 test_windows_posix_mode_emulation_does_not_fail_parallel_runs
 test_script_list_uses_bounded_automatic_concurrency
