@@ -36,6 +36,9 @@ Inputs, in this order:
 2. `data/artifacts/retro/patterns.md`, the ledger, and the latest daily artifact for context.
 3. A worker's session log only for a flagged anomaly, only the slice that explains it (search it for the time, error, or tool call that matters; never read a whole log).
 
+The digest counts a task that settled in the window from its start, however many days it was open.
+A daily reviews every task that finished in the window, including ones open for days, and asks why each long-running one took long (waits, rework, holds, relaunches), reading only the slice of its log that answers it.
+
 Never read `data/token-usage-study`: it is a one-off study, not a firstmate record.
 
 The five lenses, applied to the flagged tasks and the window as a whole:

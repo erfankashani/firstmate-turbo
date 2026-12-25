@@ -3367,6 +3367,10 @@ case "$ARG3" in
 esac
 
 case "$DISPATCH_OVERRIDE" in *[![:print:]]*) echo 'error: --dispatch-override must be a printable reason' >&2; exit 1 ;; esac
+# Coding ships run on Sonnet; Opus needs a one-line reason, recorded as dispatch_override in meta.
+if [ "$KIND" = ship ] && [ "$RELAUNCH" -eq 0 ] && [ -z "$DISPATCH_OVERRIDE" ]; then
+  case "$MODEL" in *[Oo]pus*) echo "error: a coding ship on Opus ($MODEL) needs a one-line reason; pass --dispatch-override <reason>, or use Sonnet" >&2; exit 1 ;; esac
+fi
 DISPATCH_RECORD="$DATA/$ID/dispatch-resolution.json"
 if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-dispatch.json" ]; then
   if [ ! -e "$DISPATCH_RECORD" ]; then
@@ -4601,6 +4605,10 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   fi
   # Use the existing launch-brief overlay for every worker kind, including
   # pre-scope briefs and relaunches. Charters never enter this worker path.
+  # The captain-facing summary starts as a stub so every dispatched task has one to fill in.
+  if [ "$RELAUNCH" -eq 0 ] && [ ! -e "$DATA/$ID/summary.md" ]; then
+    printf '# %s\n\n## What\n\n## Approach given to the worker\n\n## Why\n\n## Who and where\n' "$ID" > "$DATA/$ID/summary.md"
+  fi
   SOURCE_BRIEF=$BRIEF
   BRIEF="$DATA/$ID/launch-brief.md"
   BRIEF_TMP="$DATA/$ID/.launch-brief.md.${BASHPID:-$$}"

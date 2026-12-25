@@ -127,6 +127,18 @@ def gather(home, since, until):
     state = os.environ.get("FM_STATE_OVERRIDE") or os.path.join(home, "state")
     items = backlog(data)
 
+    begin = {}  # task settled in the window -> where its counting starts (its first record), so earlier spend still counts
+    for task in {os.path.basename(f)[:-7] for f in glob.glob(os.path.join(state, "*.status"))} | set(items):
+        events = status_events(os.path.join(state, task + ".status"), os.path.join(data, task, "status.log"))
+        item = items.get(task, {})
+        done_at = settled_at(events, item, until)
+        if done_at is None or not since < done_at <= until:
+            continue
+        first = [at for _, at in events if at]
+        if item.get("since"):
+            first.append(int(datetime.strptime(item["since"], "%Y-%m-%d").timestamp()))
+        begin[task] = min(first + [since])
+
     wakes = collections.defaultdict(collections.Counter)
     verdicts, silent = collections.Counter(), 0
     for line in dash.read_text(os.path.join(state, "branch-outcomes.jsonl")).splitlines():
@@ -134,7 +146,7 @@ def gather(home, since, until):
             rec = json.loads(line)
         except ValueError:
             continue
-        if since <= (rec.get("epoch") or 0) <= until and rec.get("task"):
+        if rec.get("task") and begin.get(rec["task"], since) <= (rec.get("epoch") or 0) <= until:
             kind = str(rec.get("wake", "")).split(":")[0] or "other"
             wakes[rec["task"]][kind] += 1
             verdicts[rec.get("verdict") or "?"] += 1
@@ -143,12 +155,12 @@ def gather(home, since, until):
     homes = dash.Homes(home)
     usage = dash.Usage(homes)
     usage.reset([os.path.realpath(home)])
-    usage.scan(since)
+    usage.scan(min(begin.values(), default=since))
     calls, models = collections.defaultdict(list), collections.defaultdict(collections.Counter)
     cost = collections.defaultdict(lambda: collections.defaultdict(lambda: [0.0, 0, 0]))  # task -> role -> usd, tokens, unpriced
     supervision = [0.0, 0]
     for ts, source, model, counts, usd in usage.calls.values():
-        if not since <= ts <= until or source["home"] is None:
+        if source["home"] is None or not begin.get(source["task"], since) <= ts <= until:
             continue
         tokens = counts[0] + counts[1] + counts[3] + counts[4]
         if source["task"]:
@@ -179,9 +191,9 @@ def gather(home, since, until):
         if done_at is None or not since < done_at <= until:
             deferred.append(task)
             continue
-        events = [(v, at) for v, at in events if at is None or since <= at <= until]
+        events = [(v, at) for v, at in events if at is None or begin[task] <= at <= until]
         stamps = calls.get(task, []) + [at for _, at in events if at]
-        runs = pipeline_runs(meta.get("branch") or "fm/" + task, since, until)
+        runs = pipeline_runs(meta.get("branch") or "fm/" + task, begin[task], until)
         spent = cost.get(task, {})
         tasks[task] = dict(
             it, kind=it.get("kind") or meta.get("kind") or "?",

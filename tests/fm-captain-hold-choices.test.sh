@@ -82,6 +82,17 @@ test_answer_records_the_picked_option() {
   pass "answers name the picked option"
 }
 
+test_land_hold_needs_a_body() {
+  local home
+  home=$(make_home choices-land)
+  run_captain "$home" hold land-call --title "Land it" --reason "all checks green" --repo sample \
+    --option 'land=Land it' --option 'wait=Wait' --recommend land >/dev/null 2>&1 && fail "a land hold with a thin reason was accepted"
+  run_captain "$home" hold land-call --title "Land it" --repo sample --option 'land=Land it' --option 'wait=Wait' --recommend land \
+    --reason "Adds retry to the sync job and leaves the schema alone; tested with the sync suite and one live run. https://github.com/example/repo/pull/1" \
+    >/dev/null || fail "a land hold with a full body was refused"
+  pass "a land or merge hold needs a body with the PR URL"
+}
+
 test_hold_without_options_is_unchanged() {
   local home file body
   home=$(make_home choices-none)
@@ -99,3 +110,4 @@ test_hold_records_options_for_the_snapshot
 test_invalid_options_are_refused
 test_answer_records_the_picked_option
 test_hold_without_options_is_unchanged
+test_land_hold_needs_a_body

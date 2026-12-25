@@ -876,6 +876,24 @@ test_claude_threads_model_and_effort() {
   pass "claude receives --model and --effort profile flags"
 }
 
+test_coding_ship_on_opus_needs_a_reason() {
+  local rec id out status
+  id=profile-opus-reason
+  rec=$(make_spawn_case profile-opus claude "$id")
+  read_case_record "$rec"
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --model opus)
+  status=$?
+  expect_code 1 "$status" "a coding ship on Opus with no reason must be refused"
+  assert_contains "$out" "needs a one-line reason" "the refusal did not name the missing reason"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --model opus --dispatch-override 'needs deep cross-file reasoning')
+  status=$?
+  expect_code 0 "$status" "a coding ship on Opus with a reason should spawn"
+  assert_grep 'dispatch_override=needs deep cross-file reasoning' "$HOME_DIR/state/$id.meta" "the reason was not recorded"
+  assert_grep '## Why' "$HOME_DIR/data/$id/summary.md" "spawn did not write the summary.md stub"
+  pass "a coding ship on Opus needs a recorded one-line reason"
+}
+
 test_codex_threads_model_and_effort() {
   local rec id out status launch
   id=profile-codex-z3
@@ -3045,6 +3063,7 @@ test_raw_launch_trailing_separator_or_comment_keeps_disarm
 test_raw_launch_reporter_follows_established_agent
 test_chained_raw_launch_strips_ai_trailer_in_every_step
 test_claude_threads_model_and_effort
+test_coding_ship_on_opus_needs_a_reason
 test_codex_threads_model_and_effort
 test_codex_threads_model_and_max_effort
 test_codex_omits_max_effort_for_unsupported_model
