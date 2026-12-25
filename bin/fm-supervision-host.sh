@@ -634,13 +634,14 @@ warm_compact_tick() {
 
 # Fresh main session (docs/configuration.md "Short memory"): record what a reset
 # needs, and once per park start one after the primary sat idle past the
-# threshold with a large conversation. The reset runs on its own, since main's
+# threshold with a large conversation (idle), or sat quiet with a larger one
+# after enough finished tasks (busy). The reset runs on its own, since main's
 # handoff turn ends this park.
 SHORT_MEMORY_LAST_TICK=-1
 SHORT_MEMORY_DONE=0
 
 short_memory_tick() {
-  local backend target transcript=${FM_WARM_COMPACT_TRANSCRIPT:-} tokens idle
+  local backend target transcript=${FM_WARM_COMPACT_TRANSCRIPT:-} tokens quiet trigger
   [ "$PRIMARY" = claude ] && [ "$SHORT_MEMORY_DONE" -eq 0 ] && [ -n "$transcript" ] || return 0
   fm_short_memory_config "$CONFIG" && [ "$FM_SHORT_MEMORY_FRESH" = on ] || return 0
   park_elapsed
@@ -653,19 +654,29 @@ short_memory_tick() {
       > "$STATE/.short-memory-session"
   fi
   SHORT_MEMORY_LAST_TICK=$PARK_ELAPSED
-  [ "$PARK_ELAPSED" -ge "$FM_SHORT_MEMORY_IDLE" ] && ! turn_crosses_boundary || return 0
+  ! turn_crosses_boundary || return 0
   [ "$(cat "$STATE/.short-memory-done" 2>/dev/null)" != "$transcript" ] || return 0
   fm_afk_contract_away_present "$STATE" && return 0
-  # Idle is time since the captain's last real message, not since the park began.
-  idle=$(fm_short_memory_last_real_message "$transcript")
-  idle=$(( $(date +%s) - ${idle:-$(( $(date +%s) - PARK_ELAPSED ))} ))
-  [ "$idle" -ge "$FM_SHORT_MEMORY_IDLE" ] || return 0
+  # The park only ends on a notification that reached main, so it is the quiet clock.
+  [ "$PARK_ELAPSED" -ge "$FM_SHORT_MEMORY_IDLE" ] || [ "$PARK_ELAPSED" -ge "$FM_SHORT_MEMORY_BUSY_QUIET" ] || return 0
   tokens=$(fm_warm_compact_context_tokens "$transcript")
-  [ -n "$tokens" ] && [ "$tokens" -ge "$FM_SHORT_MEMORY_MIN" ] || return 0
+  case "$tokens" in '' | *[!0-9]*) return 0 ;; esac
+  trigger=
+  if [ "$PARK_ELAPSED" -ge "$FM_SHORT_MEMORY_IDLE" ] && [ "$tokens" -ge "$FM_SHORT_MEMORY_MIN" ]; then
+    # Idle is time since the captain's last real message, not since the park began.
+    quiet=$(fm_short_memory_last_real_message "$transcript")
+    quiet=$(( $(date +%s) - ${quiet:-$(( $(date +%s) - PARK_ELAPSED ))} ))
+    [ "$quiet" -lt "$FM_SHORT_MEMORY_IDLE" ] || trigger=idle
+  fi
+  if [ -z "$trigger" ] && fm_short_memory_busy_due "$PARK_ELAPSED" "$tokens"; then
+    trigger=busy
+    quiet=$PARK_ELAPSED
+  fi
+  [ -n "$trigger" ] || return 0
   SHORT_MEMORY_DONE=1
-  log_line "short-memory	reset	tokens=$tokens idle=$idle"
+  log_line "short-memory	reset	trigger=$trigger tokens=$tokens quiet=$quiet"
   set -m
-  FM_HOME="$FM_HOME" nohup "$SCRIPT_DIR/fm-short-memory.sh" reset >/dev/null 2>&1 </dev/null &
+  FM_HOME="$FM_HOME" FM_SHORT_MEMORY_TRIGGER=$trigger FM_SHORT_MEMORY_QUIET=$quiet nohup "$SCRIPT_DIR/fm-short-memory.sh" reset >/dev/null 2>&1 </dev/null &
   disown "$!" 2>/dev/null || true
   set +m
 }

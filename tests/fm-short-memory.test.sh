@@ -55,6 +55,12 @@ test_switch_file() {
   fm_short_memory_config "$CONFIG" || fail "the switch file was not read"
   assert_equals "off on 60 100000" \
     "$FM_SHORT_MEMORY_RULES $FM_SHORT_MEMORY_FRESH $FM_SHORT_MEMORY_IDLE $FM_SHORT_MEMORY_MIN" "parsed settings"
+  assert_equals "150000 900 3" \
+    "$FM_SHORT_MEMORY_BUSY_TOKENS $FM_SHORT_MEMORY_BUSY_QUIET $FM_SHORT_MEMORY_BUSY_TASKS" "busy-day defaults"
+  printf 'busy-context-tokens=200000\nbusy-quiet-seconds=600\nbusy-finished-tasks=5\n' > "$CONFIG/short-memory"
+  fm_short_memory_config "$CONFIG" || fail "the busy settings were not read"
+  assert_equals "200000 600 5" \
+    "$FM_SHORT_MEMORY_BUSY_TOKENS $FM_SHORT_MEMORY_BUSY_QUIET $FM_SHORT_MEMORY_BUSY_TASKS" "busy-day settings"
   rm "$CONFIG/short-memory"
   ! fm_short_memory_config "$CONFIG" || fail "an absent file must leave the home off"
   pass "short memory: optional lines, with unusable values keeping their defaults"
@@ -244,6 +250,59 @@ test_reset_refusals() {
   pass "short memory: a reset stops without clearing when it cannot be sure"
 }
 
+# --- the busy-day trigger and the brief ----------------------------------------
+
+outcome() {  # <task> <done|failed|working> <epoch>
+  mkdir -p "$STATE/terminal-outcomes"
+  printf 'schema=fm-terminal-outcome.v1\ntask_id=%s\nstate=%s\ncreated_epoch=%s\n' "$1" "$2" "$3" \
+    > "$STATE/terminal-outcomes/$1.presented"
+}
+
+test_busy_day_gates() {
+  fresh_home
+  fm_short_memory_config "$CONFIG"
+  outcome a done 100
+  outcome b failed 101
+  outcome c done 102
+  outcome d working 103
+  fm_short_memory_busy_due 900 150000 || fail "every gate is met but the busy day is not due"
+  ! fm_short_memory_busy_due 899 150000 || fail "a short quiet spell alone must block"
+  ! fm_short_memory_busy_due 900 149999 || fail "a small context alone must block"
+  outcome c working 102
+  ! fm_short_memory_busy_due 900 150000 || fail "two finished tasks alone must block"
+  outcome c done 102
+  printf '101\treset\tcleared with 0 open item(s) recorded\n' > "$STATE/.short-memory.log"
+  assert_equals "c" "$(fm_short_memory_finished_since "$(fm_short_memory_last_reset)")" "only tasks after the last reset count"
+  ! fm_short_memory_busy_due 900 150000 || fail "tasks finished before the last reset must not count"
+  pass "short memory: the busy-day trigger needs quiet, a large context, and finished tasks, each alone"
+}
+
+test_brief_fields() {
+  local out transcript_dir=$TMP_ROOT/transcripts
+  reset_home
+  mkdir -p "$transcript_dir"
+  printf 'backend=tmux\ntarget=%%1\ntmux=\ntranscript=%s/old.jsonl\n' "$transcript_dir" > "$STATE/.short-memory-session"
+  usage() { jq -cn --argjson n "$1" '{type:"assistant",message:{usage:{input_tokens:$n}}}'; }
+  usage 180000 > "$transcript_dir/old.jsonl"
+  printf 'window=fm-other\nharness=claude\n' > "$STATE/other.meta"
+  outcome fin-one done "$(($(date +%s) + 1))"
+  NOTE_TEXT=$'Waiting on the export decision.\nTHEME: export pipeline\nPROMISE: send the numbers tonight'
+  FM_SHORT_MEMORY_TRIGGER=busy FM_SHORT_MEMORY_QUIET=960 run_reset || fail "reset refused: $(cat "$TMP_ROOT/err")"
+  usage 22000 > "$transcript_dir/new.jsonl"
+  out=$(brief)
+  assert_contains "$out" "Handoff after 16 minutes with no notification that needed action." "trigger and quiet minutes"
+  assert_contains "$out" "Old context: 180k tokens." "old context size"
+  assert_contains "$out" "Finished since the last fresh session: fin-one" "finished tasks"
+  assert_contains "$out" "Ongoing: demo other" "ongoing tasks"
+  assert_contains "$out" "  - export pipeline" "themes"
+  assert_contains "$out" "  - promise: send the numbers tonight" "waiting for the captain"
+  assert_contains "$out" "  - decision: demo:fmt" "open decision"
+  assert_contains "$out" "New context after reading the handoff: 22k tokens (was 180k tokens)." "new context size"
+  assert_contains "$out" "/old.jsonl" "old transcript"
+  assert_contains "$(handoff)" "brief" "the handoff tells main to open with the brief"
+  pass "short memory: the brief carries trigger, sizes, finished and ongoing tasks, themes, and waiting items"
+}
+
 # A transcript line: <type> <iso time> [jq-object of extra fields].
 tline() {  # <user|assistant> <time> <content json> [extra json]
   local extra=${4:-}
@@ -293,3 +352,5 @@ test_reset_records_hands_off_and_matches
 test_reset_logs_a_loss
 test_reset_refusals
 test_last_real_message_ignores_automated_turns
+test_busy_day_gates
+test_brief_fields

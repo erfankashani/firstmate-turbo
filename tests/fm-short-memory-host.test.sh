@@ -46,5 +46,47 @@ test_without_the_file_the_rearm_reaches_main() {
   pass "short memory host: without the file the re-arm check is delivered unchanged"
 }
 
+busy_fixture() {  # <home> <finished tasks>
+  local home=$1 n=$2 i
+  printf 'busy-quiet-seconds=30\nbusy-context-tokens=150000\nbusy-finished-tasks=3\n' > "$home/config/short-memory"
+  mkdir -p "$home/state/terminal-outcomes"
+  for ((i = 0; i < n; i++)); do
+    printf 'task_id=done-%s\nstate=done\ncreated_epoch=%s\n\n' "$i" "$(date +%s)" > "$home/state/terminal-outcomes/done-$i.presented"
+  done
+  jq -cn '{type:"assistant",message:{usage:{input_tokens:200000}}}' > "$home/transcript.jsonl"
+  echo 0 > "$home/park-clock"
+}
+
+busy_reset_logged() { grep -qs 'short-memory	reset	trigger=busy' "$1/state/.supervision-host.log"; }
+
+run_busy_host() {  # <home>
+  FM_TEST_SEAM=1 FM_TEST_SUPERVISION_HOST_CLOCK="$1/park-clock" FM_WARM_COMPACT_TICK=1 \
+    FM_WARM_COMPACT_TRANSCRIPT="$1/transcript.jsonl" FM_SUPERVISOR_TARGET=%1 FM_SUPERVISOR_BACKEND=tmux start_host "$1"
+  wait_until 150 watcher_live "$1" || fail "the host never parked: $(cat "$1/host.out")"
+  sleep 2
+  echo 60 > "$1/park-clock"
+}
+
+test_busy_day_starts_a_fresh_session() {
+  local home
+  home=$(make_home busy-on attended)
+  busy_fixture "$home" 3
+  run_busy_host "$home"
+  wait_until 200 busy_reset_logged "$home" || fail "no busy-day reset: $(cat "$home/state/.supervision-host.log" "$home/host.out")"
+  pass "short memory host: a quiet, large, busy park starts a fresh session"
+}
+
+test_busy_day_waits_for_enough_finished_tasks() {
+  local home
+  home=$(make_home busy-short attended)
+  busy_fixture "$home" 2
+  run_busy_host "$home"
+  sleep 4
+  ! busy_reset_logged "$home" || fail "two finished tasks started a busy-day reset"
+  pass "short memory host: too few finished tasks keep the session"
+}
+
 test_empty_rearm_is_dropped_and_a_decision_still_reaches_main
+test_busy_day_starts_a_fresh_session
+test_busy_day_waits_for_enough_finished_tasks
 test_without_the_file_the_rearm_reaches_main

@@ -129,7 +129,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-supervise-daemon.sh` | Presence-gated away-mode sub-supervisor: self-handle routine wakes, guard injection by the detected primary harness, escalate batched digests, alert on failed delivery |
 | `fm-crew-state.sh`       | Print one deterministic current-state line for a crew                                |
 | `fm-precheck.sh`         | Run a project's declared fast checks before the pipeline and skip an already-passed tree (see [configuration.md](configuration.md#scripted-checks-configscripted-checks)) |
-| `fm-short-memory.sh`     | Opt-in fresh main session: take a handoff note, record open items, and clear an idle large conversation (see [configuration.md](configuration.md#short-memory-configshort-memory)) |
+| `fm-short-memory.sh`     | Opt-in fresh main session: take a handoff note, record open items, and clear an idle or busy-day large conversation, then print the new session's brief (see [configuration.md](configuration.md#short-memory-configshort-memory)) |
 | `fm-short-memory-lib.sh` | The short-memory script rules, reset guards, and open-items record                  |
 | `fm-compact-rules.sh`    | Compaction instructions, one log line per compaction, and the `/stow` reminder      |
 | `fm-claude-lean.sh`      | Start the main Claude session, lean when `config/claude-lean` is present          |

@@ -11,10 +11,16 @@
 #   fm-short-memory.sh reset-now    the same at once, ignoring both thresholds
 #   fm-short-memory.sh handoff      print the HANDOFF section and check the open
 #                                   items; session start runs this after /clear
+#   fm-short-memory.sh brief        print the captain's brief of the handoff,
+#                                   which the new session's first message opens
+#                                   with (trigger, sizes, finished and ongoing
+#                                   tasks, themes, what waits for the captain)
 #
 # Both reset forms refuse while the captain is away, and stop without clearing
 # when main is busy, its composer holds text, the captain speaks during the
 # handoff, or no note is written. $STATE/.short-memory.log records every outcome.
+# The host names its trigger in FM_SHORT_MEMORY_TRIGGER (idle|busy) and the
+# quiet seconds in FM_SHORT_MEMORY_QUIET; reset-now records "manual".
 # Test-only settings: FM_SHORT_MEMORY_POLL, FM_SHORT_MEMORY_FREE_WAIT,
 # FM_SHORT_MEMORY_NOTE_WAIT, FM_SHORT_MEMORY_START_WAIT (seconds).
 set -u
@@ -36,6 +42,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-operational-input.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-warm-compact-lib.sh
+. "$SCRIPT_DIR/fm-warm-compact-lib.sh"
 # shellcheck source=bin/fm-short-memory-lib.sh
 . "$SCRIPT_DIR/fm-short-memory-lib.sh"
 
@@ -45,6 +53,7 @@ BEFORE=$STATE/.short-memory-open-before
 PENDING=$STATE/.short-memory-pending
 HANDOFF_TURN=$STATE/.short-memory-handoff-turn
 SESSION_RECORD=$STATE/.short-memory-session
+BRIEF=$STATE/.short-memory-brief
 DONE=$STATE/.short-memory-done
 LOCK=$STATE/.short-memory-reset.lock
 
@@ -85,7 +94,7 @@ captain_spoke_since() {  # <epoch>
 }
 
 reset_session() {
-  local body line started tmux_env i=0
+  local body line started tmux_env since i=0
   fm_short_memory_config "$CONFIG" && [ "$FM_SHORT_MEMORY_FRESH" = on ] \
     || stop "config/short-memory does not have fresh sessions on"
   ! fm_afk_contract_away_present "$STATE" && [ ! -e "$STATE/.afk" ] || stop "the captain is away"
@@ -101,7 +110,7 @@ reset_session() {
   rm -f "$NOTE" "$PENDING"
   body="This conversation is about to be cleared to keep main's history short (config/short-memory). Do only this, then reply exactly: handoff written
 1. Anything that exists only in this conversation and must survive - a promise to the captain, an unanswered question to the captain, a captain instruction or ruling not yet recorded - goes into its durable record now (backlog item or captain hold).
-2. Write a handoff note of at most 40 lines to $NOTE: what is under way, what you were about to do, and what the captain is waiting on. Add one line starting 'PROMISE: ' for each promise you made that is still open. Do not copy what the session-start digest already prints.
+2. Write a handoff note of at most 40 lines to $NOTE: what is under way, what you were about to do, and what the captain is waiting on. Add one line starting 'PROMISE: ' for each promise you made that is still open, and one line starting 'THEME: ' (at most 5) for each bigger-picture theme of what the captain and you worked on today. Do not copy what the session-start digest already prints.
 The next session starts from the session-start digest plus this note, and checks current state before acting on the note."
   fm_operational_record_write "$STATE" watcher "$body" line || stop "the handoff request could not be recorded"
   started=$(date +%s)
@@ -111,6 +120,12 @@ The next session starts from the session-start digest plus this note, and checks
   ! captain_spoke_since "$started" || stop "the captain spoke during the handoff"
 
   fm_short_memory_open_items > "$BEFORE" || stop "the open items could not be recorded"
+  since=$(fm_short_memory_last_reset)
+  {
+    printf 'trigger=%s\nquiet=%s\n' "${FM_SHORT_MEMORY_TRIGGER:-manual}" "${FM_SHORT_MEMORY_QUIET:-0}"
+    printf 'tokens=%s\ntranscript=%s\n' "$(fm_warm_compact_context_tokens "$(session_field transcript)")" "$(session_field transcript)"
+    printf 'finished=%s\n' "$(fm_short_memory_finished_since "$since" | paste -sd ' ' -)"
+  } > "$BRIEF" || stop "the brief could not be recorded"
   printf '%s\n' "$(session_field transcript)" > "$PENDING" || stop "the handoff could not be recorded"
   if ! submit /clear; then
     rm -f "$PENDING"
@@ -140,7 +155,9 @@ handoff() {
   fi
   # The check leads: a long start digest reaches the model as its head only.
   cat <<EOF
-The previous conversation was cleared after an idle period (config/short-memory).
+The previous conversation was cleared to keep main's history short (config/short-memory).
+Open your first message to the captain with the output of this command, unchanged, then carry on:
+FM_HOME='$FM_HOME' '$SCRIPT_DIR/fm-short-memory.sh' brief
 Check current state (the drain, task state, the backlog) before acting on anything below.
 
 $check
@@ -159,9 +176,55 @@ EOF
   rm -f "$PENDING"
 }
 
+brief_field() {  # <name>
+  sed -n "s/^$1=//p" "$BRIEF" 2>/dev/null | head -n 1
+}
+
+# The newest conversation beside the cleared one, once it has a request on record.
+new_context_tokens() {
+  local old=$1 candidate file=
+  for candidate in "$(dirname "$old")"/*.jsonl; do
+    [ -f "$candidate" ] && [ "$candidate" != "$old" ] || continue
+    [ -z "$file" ] || [ "$candidate" -nt "$file" ] && file=$candidate
+  done
+  [ -n "$file" ] && fm_warm_compact_context_tokens "$file"
+}
+
+kilo() {  # <tokens>
+  case "$1" in '' | *[!0-9]*) printf 'unknown' ;; *) printf '%sk tokens' "$(($1 / 1000))" ;; esac
+}
+
+brief() {
+  local trigger quiet tokens old finished open new waiting ongoing themes
+  [ -f "$BRIEF" ] || { echo "short-memory: no handoff brief is recorded" >&2; exit 1; }
+  trigger=$(brief_field trigger)
+  quiet=$(($(brief_field quiet) / 60))
+  old=$(brief_field transcript)
+  tokens=$(brief_field tokens)
+  finished=$(brief_field finished)
+  open=$(cat "$BEFORE" 2>/dev/null)
+  waiting=$(printf '%s\n' "$open" | awk -F '\t' '$1 ~ /^(decision|pr-ready|held|outcome|promise)$/ { print "  - " $1 ": " $2 }')
+  ongoing=$(printf '%s\n' "$open" | awk -F '\t' -v done=" $finished " '$1 == "task" && index(done, " " $2 " ") == 0 { printf "%s ", $2 }')
+  themes=$(sed -n 's/^THEME:[[:space:]]*/  - /p' "$NOTE" 2>/dev/null)
+  new=$(new_context_tokens "$old")
+  case "$trigger" in
+    busy) printf 'Handoff after %s minutes with no notification that needed action.\n' "$quiet" ;;
+    idle) printf 'Handoff after %s minutes with no message from you.\n' "$quiet" ;;
+    *) printf 'Handoff on request.\n' ;;
+  esac
+  printf 'Old context: %s.\n' "$(kilo "$tokens")"
+  printf 'Finished since the last fresh session: %s\n' "${finished:-none}"
+  printf 'Ongoing: %s\n' "${ongoing:-none}"
+  printf "Today's themes:\n%s\n" "${themes:-  - none recorded}"
+  printf 'Waiting for your attention:\n%s\n' "${waiting:-  - nothing}"
+  printf 'New context after reading the handoff: %s (was %s).\n' "$(kilo "$new")" "$(kilo "$tokens")"
+  printf 'Earlier transcript: %s\n' "$old"
+}
+
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 case "$#:${1:-}" in
   1:reset | 1:reset-now) reset_session ;;
   1:handoff) handoff ;;
-  *) echo "usage: fm-short-memory.sh reset|reset-now|handoff" >&2; exit 2 ;;
+  1:brief) brief ;;
+  *) echo "usage: fm-short-memory.sh reset|reset-now|handoff|brief" >&2; exit 2 ;;
 esac
