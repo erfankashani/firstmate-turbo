@@ -21,6 +21,7 @@ DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 HOURLY_GAP = 3000   # seconds: two ticks closer than this never run an hourly job twice
 JOB_TIMEOUT = 900   # seconds a job may run before the tick records an error and moves on
 KEYS = ("summary", "scope", "cadence", "enabled", "run")
+CADENCES = ["hourly", "daily"] + ["%s:%s" % (kind, d) for kind in ("weekly", "biweekly", "monthly") for d in DAYS]
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
 
 
@@ -59,8 +60,12 @@ def parse(path, known):
     for k in ("cadence", "run"):
         if not s.get(k):
             return s, "missing %s=" % k
-    if not (s["cadence"] in ("hourly", "daily") or s["cadence"] in ["weekly:" + d for d in DAYS]):
-        return s, "cadence must be hourly, daily or weekly:<Mon..Sun>, not %r" % s["cadence"]
+    if s["cadence"] not in CADENCES:
+        return s, "cadence must be hourly, daily, weekly:<Mon..Sun>, biweekly:<Mon..Sun> or monthly:<Mon..Sun>, not %r" % s["cadence"]
+    if s["cadence"].startswith("biweekly:"):
+        anchor = anchor_date(s.get("start", ""))
+        if not anchor or anchor.weekday() != DAYS.index(s["cadence"][9:]):
+            return s, "biweekly needs start=YYYY-MM-DD falling on that weekday, not %r" % s.get("start", "")
     s.setdefault("scope", "firstmate")
     if s["scope"] != "firstmate" and not (s["scope"].startswith("project:") and s["scope"][8:] in known):
         return s, "scope must be firstmate or project:<registered project>, not %r" % s["scope"]
@@ -79,30 +84,64 @@ def last_run(state, name):
         return None
 
 
-def period_start(cadence, t):
-    """Epoch from which a run counts for this cadence's current period."""
+def anchor_date(text):
+    try:
+        return datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def first_weekday(year, month, weekday):
+    d = datetime(year, month, 1)
+    return d + timedelta(days=(weekday - d.weekday()) % 7)
+
+
+def period_start(cadence, t, start=""):
+    """Epoch from which a run counts for this cadence's current period (the anchor itself before a biweekly job starts)."""
     if cadence == "hourly":
         return t - HOURLY_GAP
     d = datetime.fromtimestamp(t).replace(hour=0, minute=0, second=0, microsecond=0)
-    if cadence != "daily":
-        d -= timedelta(days=(d.weekday() - DAYS.index(cadence[7:])) % 7)
+    kind, _, day = cadence.partition(":")
+    if kind == "weekly":
+        d -= timedelta(days=(d.weekday() - DAYS.index(day)) % 7)
+    elif kind == "biweekly":
+        anchor = anchor_date(start)
+        d = anchor if d < anchor else anchor + timedelta(days=(d - anchor).days // 14 * 14)
+    elif kind == "monthly":
+        d = first_weekday(d.year, d.month, DAYS.index(day))
+        if d > datetime.fromtimestamp(t):
+            d = first_weekday(d.year - (d.month == 1), d.month - 1 or 12, DAYS.index(day))
     return int(d.timestamp())
 
 
-def due(cadence, last, t):
+def due(cadence, last, t, start=""):
     """Due when nothing counted yet this period: any attempt for hourly, a completed run otherwise."""
+    if cadence.startswith("biweekly:") and t < period_start(cadence, t, start):
+        return False
     counts = last and (cadence == "hourly" or last["decision"] == "run")
-    return not (counts and last["at"] >= period_start(cadence, t))
+    return not (counts and last["at"] >= period_start(cadence, t, start))
 
 
-def next_run(cadence, last, t):
+def next_run(cadence, last, t, start=""):
     """Approximate epoch of the next attempt: the next tick when due now, else the next period."""
-    if due(cadence, last, t):
+    if due(cadence, last, t, start):
         return t
+    if cadence.startswith("biweekly:") and t < period_start(cadence, t, start):
+        return period_start(cadence, t, start)
     if cadence == "hourly":
         return last["at"] + HOURLY_GAP
-    d = datetime.fromtimestamp(period_start(cadence, t)) + timedelta(days=1 if cadence == "daily" else 7)
+    kind, _, day = cadence.partition(":")
+    begin = datetime.fromtimestamp(period_start(cadence, t, start))
+    if kind == "monthly":
+        d = first_weekday(begin.year + (begin.month == 12), begin.month % 12 + 1, DAYS.index(day))
+    else:
+        d = begin + timedelta(days={"daily": 1, "weekly": 7, "biweekly": 14}[kind])
     return int(d.timestamp())
+
+
+def cadence_label(cadence):
+    kind, _, day = cadence.partition(":")
+    return {"weekly": "Weekly on %s", "biweekly": "Every 2 weeks on %s", "monthly": "Monthly, first %s"}.get(kind, cadence.capitalize()) % day if day else cadence.capitalize()
 
 
 def load(home):
@@ -117,12 +156,13 @@ def load(home):
             out.append({"name": name, "error": "file name must be lowercase letters, digits, dot, dash or underscore"})
             continue
         s, error = parse(path, known)
-        rec = {"name": name, "summary": s.get("summary", ""), "scope": s.get("scope", ""), "cadence": s.get("cadence", ""),
+        rec = {"name": name, "summary": s.get("summary", ""), "scope": s.get("scope", ""), "cadence": s.get("cadence", ""), "cadence_label": cadence_label(s.get("cadence", "")),
+               "start": s.get("start", ""),
                "enabled": s.get("enabled") == "yes", "run": s.get("run", ""), "last": last_run(state, name), "error": error}
         if not error:
             t = now()
-            rec["due"] = rec["enabled"] and due(rec["cadence"], rec["last"], t)
-            rec["next"] = next_run(rec["cadence"], rec["last"], t) if rec["enabled"] else None
+            rec["due"] = rec["enabled"] and due(rec["cadence"], rec["last"], t, rec["start"])
+            rec["next"] = next_run(rec["cadence"], rec["last"], t, rec["start"]) if rec["enabled"] else None
         out.append(rec)
     return out
 
@@ -240,7 +280,7 @@ def show(home):
             print("%-14s ERROR %s" % (r["name"], r["error"]))
             continue
         last = "%s %s: %s" % (when(r["last"]["at"]), r["last"]["decision"], r["last"]["reason"]) if r["last"] else "never run"
-        print("%-14s %-3s %-9s %-24s %s | last %s | %s" % (r["name"], "on" if r["enabled"] else "off", r["cadence"], r["scope"],
+        print("%-14s %-3s %-22s %-24s %s | last %s | %s" % (r["name"], "on" if r["enabled"] else "off", r["cadence_label"], r["scope"],
               "due now" if r["due"] else "next " + when(r["next"]), last, r["summary"]))
 
 

@@ -445,7 +445,7 @@ function machine(m) {
 const when = t => t == null ? '' : clock(t);
 const RAN = {run: 'ran', skip: 'skipped', error: 'failed'};
 function scheduleRow(r) {
-  const meta = el('div', {class: 'why meta'}, `${r.project} · ${r.cadence || 'no cadence'} · ${r.home} home`);
+  const meta = el('div', {class: 'why meta'}, `${r.project} · ${r.cadence_label || r.cadence || 'no cadence'} · ${r.home} home`);
   if (r.error) return el('article', {class: 'item bad'}, el('div', {class: 'title'}, el('strong', null, r.name)),
     el('div', {class: 'why'}, `Cannot read this schedule: ${r.error}`), meta,
     el('div', {class: 'side-info'}, el('span', {class: 'pill', style: '--tone:var(--bad)'}, 'Error')));

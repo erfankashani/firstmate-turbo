@@ -53,7 +53,7 @@ test_parsing_and_errors() {
   assert_contains "$out" "timer: " "list names the timer"
   assert_contains "$out" "ok " "a valid job is listed"
   assert_contains "$out" "A fine job" "its summary is shown"
-  assert_contains "$out" "weekly:Mon" "the weekly cadence is shown"
+  assert_contains "$out" "Weekly on Mon" "the weekly cadence is shown readably"
   assert_contains "$out" "project:app" "the project scope is shown"
   assert_contains "$out" "norun          ERROR missing run=" "a file without run is an error row"
   assert_contains "$out" "badcad         ERROR cadence must be" "an unknown cadence is an error row"
@@ -174,7 +174,69 @@ test_retro_example() {
   pass "schedule: the example retro schedule is a valid daily job"
 }
 
+test_biweekly_and_monthly() {
+  local out
+  reset
+  job every2 'cadence=biweekly:Mon' 'start=2026-12-07' 'run=true'
+  job future 'cadence=biweekly:Mon' 'start=2027-01-04' 'run=true'
+  job nostart 'cadence=biweekly:Mon' 'run=true'
+  job wrongday 'cadence=biweekly:Tue' 'start=2026-12-07' 'run=true'
+  job first 'cadence=monthly:Mon' 'run=true'
+  out=$(bash "$SCHED" list)
+  assert_contains "$out" "Every 2 weeks on Mon" "the biweekly cadence is shown readably"
+  assert_contains "$out" "Monthly, first Mon" "the monthly cadence is shown readably"
+  assert_contains "$out" "nostart        ERROR biweekly needs start=" "biweekly without an anchor is an error row"
+  assert_contains "$out" "wrongday       ERROR biweekly needs start=" "an anchor on the wrong weekday is an error row"
+  assert_contains "$out" "next 2027-01-04" "a biweekly job before its anchor shows the anchor as next run"
+  assert_contains "$(tick --dry-run)" "future: not due" "a biweekly job waits for its anchor"
+  assert_contains "$(tick --dry-run)" "every2: due" "the current biweekly period is due with no record"
+
+  last every2 "$(at 2026 12 8 9)" run ok
+  last first "$(at 2026 12 8 9)" run ok
+  out=$(tick --dry-run)
+  assert_contains "$out" "every2: not due" "a biweekly run this period counts"
+  assert_contains "$out" "first: not due" "a monthly run this month counts"
+  out=$(bash "$SCHED" list)
+  assert_contains "$out" "next 2026-12-21" "the biweekly next run is two weeks after the anchor period"
+  assert_contains "$out" "next 2027-01-04" "the monthly next run is the first Monday of next month"
+
+  last every2 "$(at 2026 11 30 9)" run ok
+  last first "$(at 2026 11 2 9)" run ok
+  out=$(tick --dry-run)
+  assert_contains "$out" "every2: due" "a missed biweekly period is caught up"
+  assert_contains "$out" "first: due" "a missed month is caught up"
+  pass "schedule: biweekly and monthly jobs are due once per period, wait for the anchor and catch up"
+}
+
+test_monthly_boundaries() {
+  local out
+  out=$(python3 -I - "$ROOT/bin" <<'PY'
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("s", sys.argv[1] + "/fm-schedule.py")
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+def e(y, mo, dd, h): return int(time.mktime((y, mo, dd, h, 0, 0, 0, 0, -1)))
+def d(t): return time.strftime("%Y-%m-%d", time.localtime(t))
+# 2027-01-01 is a Friday: January's first Monday is the 4th, so the 1st still counts in December's period.
+print("start", d(m.period_start("monthly:Mon", e(2027, 1, 1, 12))))
+print("start", d(m.period_start("monthly:Mon", e(2027, 1, 4, 0))))
+print("next", d(m.next_run("monthly:Mon", {"at": e(2027, 1, 4, 9), "decision": "run"}, e(2027, 1, 5, 9))))
+print("next", d(m.next_run("monthly:Mon", {"at": e(2026, 12, 8, 9), "decision": "run"}, e(2026, 12, 20, 9))))
+print("next", d(m.next_run("monthly:Mon", {"at": e(2025, 12, 1, 9), "decision": "run"}, e(2025, 12, 20, 9))))
+print("bw", d(m.next_run("biweekly:Mon", {"at": e(2026, 12, 21, 9), "decision": "run"}, e(2026, 12, 25, 9), "2026-12-07")))
+PY
+)
+  assert_contains "$out" "start 2026-12-07" "before the first weekday of a month the previous month still counts"
+  assert_contains "$out" "start 2027-01-04" "the first weekday starts the month's period"
+  assert_contains "$out" "next 2027-02-01" "monthly next run crosses into February"
+  assert_contains "$out" "next 2027-01-04" "monthly next run crosses the year end"
+  assert_contains "$out" "next 2026-01-05" "monthly next run for a month starting on a Monday"
+  assert_contains "$out" "bw 2027-01-04" "biweekly next run is the anchor plus 14 days"
+  pass "schedule: monthly and biweekly next runs are right across month and year boundaries"
+}
+
 mkdir -p "$TMP_ROOT/fakebin"
+test_biweekly_and_monthly
+test_monthly_boundaries
 test_parsing_and_errors
 test_due_per_cadence
 test_run_records_and_isolation
