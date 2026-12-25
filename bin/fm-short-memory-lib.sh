@@ -12,6 +12,10 @@
 
 FM_SHORT_MEMORY_IDLE_DEFAULT=2700
 FM_SHORT_MEMORY_MIN_DEFAULT=100000
+# Busy-day trigger: a large conversation, a quiet spell, and finished work.
+FM_SHORT_MEMORY_BUSY_TOKENS_DEFAULT=150000
+FM_SHORT_MEMORY_BUSY_QUIET_DEFAULT=900
+FM_SHORT_MEMORY_BUSY_TASKS_DEFAULT=3
 # A main reply that only acknowledges is not proof the captain was told.
 FM_SHORT_MEMORY_ACK_RE='^\s*(Captain, )?(shipshape|handoff written)[.!]?\s*$'
 
@@ -24,6 +28,9 @@ fm_short_memory_config() {
   FM_SHORT_MEMORY_FRESH=on
   FM_SHORT_MEMORY_IDLE=$FM_SHORT_MEMORY_IDLE_DEFAULT
   FM_SHORT_MEMORY_MIN=$FM_SHORT_MEMORY_MIN_DEFAULT
+  FM_SHORT_MEMORY_BUSY_TOKENS=$FM_SHORT_MEMORY_BUSY_TOKENS_DEFAULT
+  FM_SHORT_MEMORY_BUSY_QUIET=$FM_SHORT_MEMORY_BUSY_QUIET_DEFAULT
+  FM_SHORT_MEMORY_BUSY_TASKS=$FM_SHORT_MEMORY_BUSY_TASKS_DEFAULT
   while IFS= read -r line || [ -n "$line" ]; do
     key=${line%%=*}
     value=${line#*=}
@@ -35,6 +42,9 @@ fm_short_memory_config() {
     case "$key" in
       idle-seconds) FM_SHORT_MEMORY_IDLE=$value ;;
       min-context-tokens) FM_SHORT_MEMORY_MIN=$value ;;
+      busy-context-tokens) FM_SHORT_MEMORY_BUSY_TOKENS=$value ;;
+      busy-quiet-seconds) FM_SHORT_MEMORY_BUSY_QUIET=$value ;;
+      busy-finished-tasks) FM_SHORT_MEMORY_BUSY_TASKS=$value ;;
     esac
   done < "$file"
 }
@@ -63,6 +73,33 @@ fm_short_memory_last_real_message() {
        elif ($e | real) then {last: ($e.timestamp | ts), open: true}
        else .open = false end)
     | .last // empty' "$1" || true
+}
+
+# --- the busy-day trigger -----------------------------------------------------
+
+# The epoch of the last completed fresh-session reset, 0 when there was none.
+fm_short_memory_last_reset() {
+  awk -F '\t' '$2 == "reset" { last = $1 } END { print last + 0 }' "$STATE/.short-memory.log" 2>/dev/null || echo 0
+}
+
+# Print the tasks that reached done or failed after <epoch>, one id per line.
+# state/terminal-outcomes (bin/fm-inactive-reconcile.sh) outlives teardown.
+fm_short_memory_finished_since() {  # <epoch>
+  local file
+  for file in "$STATE"/terminal-outcomes/*.pending "$STATE"/terminal-outcomes/*.presented "$STATE"/terminal-outcomes/*.reported; do
+    [ -f "$file" ] && cat "$file" && printf '\n'
+  done 2>/dev/null | awk -F= -v since="$1" '
+    $1 == "task_id" { id = $2 }
+    $1 == "state" { st = $2 }
+    $1 == "created_epoch" { at = $2 + 0 }
+    /^$/ { if (id != "" && (st == "done" || st == "failed") && at > since) print id; id = st = ""; at = 0 }' | LC_ALL=C sort -u
+}
+
+# 0 when a busy day is due: quiet long enough, context large enough, and
+# enough tasks finished since the last fresh session.
+fm_short_memory_busy_due() {  # <quiet-seconds> <context-tokens>
+  [ "$1" -ge "$FM_SHORT_MEMORY_BUSY_QUIET" ] && [ "$2" -ge "$FM_SHORT_MEMORY_BUSY_TOKENS" ] || return 1
+  [ "$(fm_short_memory_finished_since "$(fm_short_memory_last_reset)" | wc -l)" -ge "$FM_SHORT_MEMORY_BUSY_TASKS" ]
 }
 
 # --- the captain's conversation (bin/fm-host-mirror.sh owns the mirror) ------

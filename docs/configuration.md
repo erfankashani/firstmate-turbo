@@ -2030,6 +2030,9 @@ The flag is inherited by secondmate homes.
 | `fresh` | `on` | `off` never clears the main session. |
 | `idle-seconds` | `2700` | How long main must sit idle (no real message) before a fresh session. |
 | `min-context-tokens` | `100000` | A smaller conversation is kept. |
+| `busy-context-tokens` | `150000` | The conversation size at which a busy day can trigger a fresh session. |
+| `busy-quiet-seconds` | `900` | How long no notification that needed action may have reached main for a busy-day fresh session. |
+| `busy-finished-tasks` | `3` | How many tasks must have finished (done or failed) since the last fresh session for a busy-day fresh session. |
 
 ### Script rules
 
@@ -2052,8 +2055,14 @@ A `signal` row (a decision, blocker, failure, finished or PR-ready report, or co
 
 While the host is parked, and main has been idle past `idle-seconds` with a conversation of at least `min-context-tokens`, [`bin/fm-short-memory.sh`](../bin/fm-short-memory.sh) asks main to file anything that exists only in conversation and to write a short handoff note, records the open items, and sends `/clear`.
 The new session's start digest carries a HANDOFF section with that note, the latest dialog, the earlier transcript path, and a check that every recorded open item is still recorded; a missing one is listed and logged.
+A busy day triggers the same reset without waiting for `idle-seconds`: the conversation is at least `busy-context-tokens`, the host has been parked at least `busy-quiet-seconds`, and at least `busy-finished-tasks` tasks reached done or failed in `state/terminal-outcomes` since the last reset.
+The park ends only when a notification reaches main, so notifications the script rules drop do not reset the quiet clock.
+Each of the three gates blocks on its own, and the idle trigger is unchanged.
 The script's header owns usage and the refusals.
 `bin/fm-short-memory.sh reset-now` runs the same steps at once, for measurements.
+
+The HANDOFF section tells the new session to open its first message with `bin/fm-short-memory.sh brief`.
+The brief states the trigger and quiet minutes, the old context size, the tasks finished since the last fresh session, the ongoing tasks, today's themes (the `THEME:` lines main writes in its note), what waits for the captain, the new context size after the handoff read, and the earlier transcript path.
 
 The idle clock runs from the last real message in main's own transcript: the latest captain-typed message or the end of main's reply to it.
 Tool results, hook feedback, task notifications, operational-input lines, and automated wake turns do not count, and a park that began earlier does not shorten it.
