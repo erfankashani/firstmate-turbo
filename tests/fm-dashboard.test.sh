@@ -367,6 +367,15 @@ test_artifacts() {
   pass "dashboard: artifacts are indexed with headers or inferred, and only indexed files are served"
 }
 
+test_page_version_matches_served_page() {
+  local page version
+  page=$(curl -fsS --noproxy '*' "$URL/") || fail "no page"
+  version=$(state_json | jq -r .version)
+  case "$page" in *"PAGE_VERSION = '$version'"*) ;; *) fail "the served page does not carry the state version $version" ;; esac
+  case "$page" in *__PAGE_VERSION__*) fail "the page version placeholder was not filled in" ;; esac
+  pass "dashboard: the served page and the poll report one version"
+}
+
 test_stop() {
   FM_HOME="$MAIN" "$DASH" stop >/dev/null || fail "stop failed"
   FM_HOME="$MAIN" "$DASH" status >/dev/null && fail "still running after stop"
@@ -382,4 +391,5 @@ test_projects_are_named_by_repo
 test_transient_unknown_keeps_last_state
 test_machine_readout
 test_artifacts
+test_page_version_matches_served_page
 test_stop

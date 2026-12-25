@@ -204,7 +204,7 @@ fm_nm_head_matches_worktree() {  # <worktree> <run_head>
 # field as well, which fm_nm_run_is_active below checks directly.
 fm_nm_run_status_class() {  # <status_word>
   case "${1:-}" in
-    completed|failed|cancelled) printf 'terminal' ;;
+    completed|failed|cancelled|ci_monitor_interrupted) printf 'terminal' ;;
     pending|running)            printf 'live' ;;
     *)                          printf 'unknown' ;;
   esac
@@ -325,7 +325,7 @@ fm_nm_select_run() {  # <branch> <axi-overview> <worktree> [timeout_secs]
       }
       if (first == "") { first = id; first_status = st }
       if (st == "running" || st == "pending") live++
-      if (st !~ /^(pending|running|completed|failed|cancelled)$/) unknown_status = 1
+      if (st !~ /^(pending|running|completed|failed|cancelled|ci_monitor_interrupted)$/) unknown_status = 1
       next
     }
     inrows { inrows = 0 }

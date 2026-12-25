@@ -1319,6 +1319,20 @@ test_ci_ready_done_log_beats_monitoring_run() {
 # but the ci step's log shows CI is actually green and only waiting on
 # merge/close. fm-crew-state must surface this as done, not "validating
 # (running)", so a green PR is never silently absorbed as still-in-progress.
+test_ci_monitor_interrupted_run_reads_plainly() {
+  reset_fakes
+  local d; d=$(new_case ci-interrupted)
+  make_repo_on_branch "$d/wt" fm/feat-ciint
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-ciint.meta" "window=fm:fm-feat-ciint" "worktree=$d/wt" "kind=ship"
+  FM_FAKE_AXI_STATUS="$(run_ci_monitoring fm/feat-ciint | sed 's/status: running/status: ci_monitor_interrupted/')"
+  local out; out=$(run_crew_state "$d" feat-ciint)
+  assert_contains "$out" "state: blocked" "interrupted CI monitor needs action"
+  assert_contains "$out" "CI monitor interrupted" "interrupted CI monitor is named plainly"
+  assert_not_contains "$out" "state: unknown" "interrupted CI monitor is not unclear"
+  pass "ci_monitor_interrupted run reads as a plain blocked state"
+}
+
 test_ci_monitoring_checks_green_surfaces_done() {
   reset_fakes
   local d; d=$(new_case ci-green)
@@ -7019,6 +7033,7 @@ test_scalar_gate_parked_not_superseded
 test_gate_block_parked_not_superseded
 test_ci_ready_done_log_beats_monitoring_run
 test_ci_monitoring_checks_green_surfaces_done
+test_ci_monitor_interrupted_run_reads_plainly
 test_top_level_ci_checks_green_surfaces_done
 test_ci_monitoring_no_checks_stays_working
 test_ci_no_checks_status_log_override_stays_working
