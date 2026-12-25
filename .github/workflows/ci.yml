@@ -58,8 +58,8 @@ concurrency:
 # for the same reason as the fork opt-out; CONTRIBUTING.md documents the label.
 #
 # Turbo change-only CI: a pull request into turbo runs lint on its changed
-# files (the lint job) and the tests selected by --changed in tests-changed;
-# the lanes and macOS are skipped. The full suite runs on pushes, the nightly
+# files (the lint job) and the tests selected by --changed in tests-changed,
+# split across its shard matrix; the lanes and macOS are skipped. The full suite runs on pushes, the nightly
 # schedule, pull requests into other branches, and pull requests carrying the
 # full-ci label.
 jobs:
@@ -535,8 +535,14 @@ jobs:
 
   # Change-only tests for a pull request into turbo.
   tests-changed:
-    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && 'Not run for label - ' || '' }}Behavior changed tests
+    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci') && 'Not run for label - ' || '' }}Behavior changed tests ${{ matrix.shard }}
     runs-on: ubuntu-24.04
+    # One runner cannot finish a wide selection inside the normal tier, so the
+    # selection is split by CI hint weight; this list is the only shard count.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     if: ${{ !(github.event.action == 'labeled' && github.event.label.name != 'full-ci') && github.event_name == 'pull_request' && github.base_ref == 'turbo' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && (github.event.pull_request.head.repo.full_name == github.repository || github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.author_association == 'MEMBER' || github.event.pull_request.author_association == 'COLLABORATOR') }}
     # Normal tier (see the timeout policy above).
     timeout-minutes: 30
@@ -571,7 +577,7 @@ jobs:
       - name: Run the tests selected by the diff
         run: |
           set -eu
-          bin/fm-test-run.sh --changed
+          bin/fm-test-run.sh --changed --shard "${{ matrix.shard }}/${{ strategy.job-total }}"
 
   # Aggregate per-lane timing into one summary artifact for critical-path review.
   tests-timing-aggregate:
