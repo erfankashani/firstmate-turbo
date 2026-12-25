@@ -104,7 +104,7 @@ Do not add a manual step here.
 ## 6. Speed
 
 - One real test or lint at a time: this Mac often has 11-13 GB of its 16 GB in use.
-- Keep the task's `data/<task>/test-progress` current for the dashboard: one line per test, `pending`, `running`, `done` or `fail`, then its name.
+- `bin/fm-test-local.sh` records test progress for the dashboard worker card through `bin/fm-progress.sh`; for any other script step, call that helper as the brief's "Script progress" section says.
 - Run the related tests once. Rerun only after a change that could alter the result.
 
 ## 7. Report

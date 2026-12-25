@@ -52,6 +52,7 @@
 # a UTC `Captain hold set:` timestamp in the task body: repeating an active
 # hold preserves the existing timestamp, while re-holding released work starts
 # a new lifecycle. A task already closed is refused rather than reopened.
+# A hold offering a `land` or `merge` option refuses a reason without the full PR URL or under 80 characters.
 # `--origin` also records the origin on a `Captain hold origin:` body line, which
 # `complete` and `verify` check. The reason may hold parentheses and line breaks:
 # tasks-axi refuses them, so `hold` escapes them where it writes the reason and
@@ -1256,6 +1257,11 @@ command_hold() {
   done
   validate_slug task-id "$id"
   [ -n "$reason" ] || fail "reason must not be empty"
+  # A land or merge hold is decided from its card alone, so its reason is the body: what changes, test evidence, the full PR URL.
+  if printf '%s' "$options" | grep -Eiq '^(land|merge)='; then
+    case "$reason" in *https://*) ;; *) fail "a land or merge hold needs a reason that says what the PR changes and how it was tested, with the full PR URL" ;; esac
+    [ "${#reason}" -ge 80 ] || fail "a land or merge hold needs a reason of at least 80 characters: what the PR changes and how it was tested, with the full PR URL"
+  fi
   # bin/fm-hold-reason-lib.sh owns the storage constraint and reversible encoding.
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
   if [ -n "$origin" ]; then

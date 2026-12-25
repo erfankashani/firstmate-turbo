@@ -218,7 +218,7 @@ withdraw() {  # <id>
 }
 
 end_session() {  # <id>
-  local id=$1 lock out mid=1
+  local id=$1 lock out mid=1 old_log
   # fm-send takes this lock before writing, so no steer can land mid-stop.
   lock=$(fm_task_inbox_delivery_lock_path "$STATE" "$id")
   fm_task_inbox_lock_acquire "$lock" || return 0
@@ -229,6 +229,7 @@ end_session() {  # <id>
     return 0
   fi
   cap_note "$DATA/$id/handoff.md"
+  old_log=$(transcript "$id") && printf 'Old transcript, read only if a detail is missing: %s\n' "$old_log" >> "$DATA/$id/handoff.md"
   withdraw "$id"
   [ "$(last_verb "$id")" != 'done' ] || mid=0
   if out=$(fm_run_timed 180 "$SCRIPT_DIR/fm-control.sh" "$id" exit 2>&1); then

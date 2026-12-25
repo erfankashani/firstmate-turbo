@@ -120,7 +120,8 @@ test_digest_flags_outliers() {
 test_since_forms_and_watermark() {
   local out mark want
   out=$(digest --since 1h) || fail "digest --since 1h failed"
-  assert_not_contains "$out" "- heavy:" "a narrower window drops the older work"
+  lacks "^fast-b " "$out" "a narrower window drops older work of a task that began inside it"
+  assert_contains "$out" "- heavy:" "a task that began earlier is still counted from its start"
   digest --since nonsense >/dev/null 2>&1 && fail "a bad time was accepted"
   mark=$(($(date +%s) - 7200))
   printf 'daily 2026-12-13 %s\nweekly 2026-W50 %s\n' "$mark" "$(date +%s)" > "$MAIN/state/retro.done"
@@ -277,6 +278,30 @@ test_digest_defers_unsettled() {
   pass "retro: the digest reviews only settled work and picks a task up after it settles"
 }
 
+test_digest_counts_settled_task_from_its_start() {
+  local out now dir
+  now=$(date +%s)
+  dir=$HOME/.claude/projects/-x--treehouse-app-longrun-app
+  mkdir -p "$dir"
+  python3 -I - "$dir/s.jsonl" "$MAIN" "$now" <<'PY'
+import json, sys
+from datetime import datetime, timezone
+path, main, now = sys.argv[1], sys.argv[2], int(sys.argv[3])
+def call(ident, age):
+    ts = datetime.fromtimestamp(now - age, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return {"type": "assistant", "timestamp": ts, "requestId": "r" + ident, "cwd": "/x/app",
+            "message": {"id": "m" + ident, "model": "claude-sonnet-5-5", "usage": {"input_tokens": 1000000}}}
+with open(path, "w") as f:
+    for record in [{"type": "user", "content": "read %s/state/longrun.inbox" % main}, call("l1", 2 * 86400), call("l2", 100)]:
+        f.write(json.dumps(record, separators=(",", ":")) + "\n")
+PY
+  printf 'working [at=%s]: start\ndone [at=%s]: PR\n' "$((now - 2 * 86400))" "$((now - 60))" > "$MAIN/state/longrun.status"
+  out=$(digest --since 1d)
+  matches "^longrun .* cost=\\\$4\\.00 " "$out" "spend made before the window counts once the task settles in it"
+  rm -rf "$MAIN/state/longrun.status" "$dir"
+  pass "retro: a task that settled in the window is counted from its start"
+}
+
 test_digest_compares_supervision_with_all_task_cost() {
   local out
   printf 'working [at=%s]: busy\n' "$(($(date +%s) - 600))" > "$MAIN/state/wip.status"
@@ -320,6 +345,7 @@ test_since_forms_and_watermark
 test_tick_gate
 test_tick_ignores_workers_and_quiet_default
 test_digest_defers_unsettled
+test_digest_counts_settled_task_from_its_start
 test_digest_compares_supervision_with_all_task_cost
 test_tick_posts_once
 test_disabled_and_moved
