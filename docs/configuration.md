@@ -199,7 +199,7 @@ One `key=value` per line, `#` starting a comment line, the last value of a key w
 
 - `summary`: one line shown on the tab.
 - `scope`: `firstmate` (the default) or `project:<name>` for a project in `data/projects.md`.
-- `cadence` (required): `hourly`, `daily`, or `weekly:<Mon..Sun>`.
+- `cadence` (required): `hourly`, `daily`, `weekly:<Mon..Sun>`, `biweekly:<Mon..Sun>` (every second week, counted from the job's `start=YYYY-MM-DD` anchor, which must fall on that weekday and is required), or `monthly:<Mon..Sun>` (the first such weekday of each month).
 - `enabled`: `yes` (the default) or `no`.
 - `run` (required): the command the runner executes with `bash -c`, working directory and `FM_HOME` set to the home, `bin/` first on `PATH`.
 - Any other key is the job's own setting, read by the job itself.
@@ -207,7 +207,7 @@ One `key=value` per line, `#` starting a comment line, the last value of a key w
 `bin/fm-schedule.sh tick` is the one hourly timer per home.
 A launchd `StartInterval` job fires once on wake after the laptop sleeps, so the first tick after it opens is the one that tries.
 It runs every enabled job that is due and records the last attempt in `state/schedules/<name>.last` (time, `run`, `skip` or `error`, and a one-line reason); a failing job never stops the others, and a job that runs longer than 15 minutes is recorded as an error.
-A `daily` or `weekly` job counts as done once it has a `run` for the current period (since local midnight, or since the most recent configured weekday), so a skipped or failed attempt is retried at the next tick and a missed week is caught up; an `hourly` job runs at most once per 50 minutes.
+A `daily`, `weekly`, `biweekly` or `monthly` job counts as done once it has a `run` for the current period (since local midnight, the most recent configured weekday, the most recent anchor-aligned fortnight, or the first such weekday of the month), a `biweekly` job is never due before its anchor, so a skipped or failed attempt is retried at the next tick and a missed week is caught up; an `hourly` job runs at most once per 50 minutes.
 A job decides for itself whether to do its work: exit 0 is a `run`, a nonzero exit is an `error` with the last output line as the reason, and an output line `decision: skip - <reason>` is a `skip` with that reason (a `decision: <word> - <reason>` line otherwise supplies the reason of a `run`).
 A job with its own extra due rule is therefore a handler that prints that skip line.
 `tick --dry-run` lists what is due without running or recording anything, and `list` prints the timer status and every job with its last and next run.
