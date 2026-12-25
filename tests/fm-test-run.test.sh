@@ -486,6 +486,85 @@ test_changed_bin_reference_selects_per_script_not_per_family() {
   pass "a bin reference selects the referencing scripts, and consumers still select their curated families"
 }
 
+# A configuration.md edit selects only the tests tied to the changed section,
+# and anything it cannot attribute still selects the whole contract family.
+test_changed_configuration_doc_selects_by_section() {
+  local tmp repo listed doc
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-changed-doc.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo"
+  doc="$repo/docs/configuration.md"
+  printf '%s\n' '# Configuration' '' '## Widget (config/widget)' 'widget body' '' \
+    '## Orphan (config/orphan)' 'orphan body' '' '## Untokened' 'plain body' >"$doc"
+  printf '# config/widget\n' >>"$repo/tests/fm-brief.test.sh"
+  printf '# docs/configuration.md\n' >>"$repo/tests/fm-ask-user-authority.test.sh"
+  git -C "$repo" add .
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm doc
+
+  sed -i.bak 's/^widget body/widget body edited/' "$doc" && rm -f "$doc.bak"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-brief.test.sh" "a test naming the changed section's config path must run"
+  assert_contains "$listed" "tests/fm-ask-user-authority.test.sh" "a test naming the doc itself must run"
+  case "$listed" in
+    *tests/fm-documentation-audiences.test.sh*) fail "an attributable section edit selected the whole family: $listed" ;;
+  esac
+
+  git -C "$repo" checkout -q -- docs/configuration.md
+  sed -i.bak 's/^plain body/plain body edited/' "$doc" && rm -f "$doc.bak"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-documentation-audiences.test.sh" "an edit under a heading naming no path must fall back to the family"
+
+  git -C "$repo" checkout -q -- docs/configuration.md
+  sed -i.bak 's/^orphan body/orphan body edited/' "$doc" && rm -f "$doc.bak"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-documentation-audiences.test.sh" "a section no test names must fall back to the family"
+
+  git -C "$repo" checkout -q -- docs/configuration.md
+  sed -i.bak 's/^## Widget (config\/widget)/## Widget (config\/gadget)/' "$doc" && rm -f "$doc.bak"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-documentation-audiences.test.sh" "an edited heading must fall back to the family"
+
+  git -C "$repo" checkout -q -- docs/configuration.md
+  sed -i.bak 's/^# Configuration/# Configuration edited/' "$doc" && rm -f "$doc.bak"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-documentation-audiences.test.sh" "an edit outside any section must fall back to the family"
+
+  rm -rf "$tmp"
+  pass "a configuration.md edit selects its section's tests and falls back to the family when unattributable"
+}
+
+# Workflow files other than ci.yml are read only by the workflow-contract tests.
+test_changed_workflow_selects_workflow_contract_tests() {
+  local tmp repo listed
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-changed-workflow.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo"
+  mkdir -p "$repo/.github/workflows"
+  : >"$repo/.github/workflows/other.yml"
+  : >"$repo/.github/CODEOWNERS"
+  printf '#!/usr/bin/env bash\n# tests/lib.sh\n' >"$repo/tests/fm-lint-workflows.test.sh"
+  cp "$repo/tests/fm-lint-workflows.test.sh" "$repo/tests/fm-ci-workflow.test.sh"
+  chmod +x "$repo/tests/fm-lint-workflows.test.sh" "$repo/tests/fm-ci-workflow.test.sh"
+  git -C "$repo" add .
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm workflows
+
+  printf '\n' >>"$repo/.github/workflows/other.yml"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-lint-workflows.test.sh" "a workflow edit must run the workflow lint contract"
+  assert_contains "$listed" "tests/fm-ci-workflow.test.sh" "a workflow edit must run the workflow contract"
+  case "$listed" in
+    *tests/fm-documentation-audiences.test.sh*) fail "a workflow edit selected the whole family: $listed" ;;
+  esac
+
+  git -C "$repo" checkout -q -- .github/workflows/other.yml
+  printf '\n' >>"$repo/.github/CODEOWNERS"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --changed --base HEAD)
+  assert_contains "$listed" "tests/fm-documentation-audiences.test.sh" "an unattributable .github file must fall back to the family"
+
+  rm -rf "$tmp"
+  pass "a workflow edit selects the workflow contract tests and other .github files fall back to the family"
+}
+
 # Exercise begin/end markers from real fixture processes to prove the automatic
 # changed-suite default and its explicit serial override.
 test_changed_uses_bounded_automatic_concurrency() {
@@ -2085,6 +2164,8 @@ test_shell_line_ending_policy_selects_runner_contract
 test_changed_remote_inheritance_selects_generation_contract
 test_changed_dependency_selection_and_unmapped_failure
 test_changed_bin_reference_selects_per_script_not_per_family
+test_changed_configuration_doc_selects_by_section
+test_changed_workflow_selects_workflow_contract_tests
 test_changed_uses_bounded_automatic_concurrency
 test_windows_posix_mode_emulation_does_not_fail_parallel_runs
 test_script_list_uses_bounded_automatic_concurrency

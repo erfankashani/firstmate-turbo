@@ -1263,6 +1263,76 @@ families_for_unmapped_bin() {
   [ "$found" -eq 1 ]
 }
 
+# Tests that cover the parts of a doc that changed, for a doc whose level-2 and
+# level-3 headings name the config/ or data/ paths they document. Attributes each
+# changed line to its enclosing headings' paths and selects the tests that name
+# them, plus the tests that name the doc itself. Anything it cannot attribute
+# (a heading edited, a line outside a path-named section, a path no test names,
+# an unreadable diff) selects the whole pure-contract-unit family instead.
+SELECT_BASE=
+families_for_doc_sections() {  # <doc path>
+  local path=$1 tokens token out
+  local -a refs=()
+  tokens=$(
+    {
+      git -C "$ROOT" diff -U0 "${SELECT_BASE}...HEAD" -- "$path" 2>/dev/null \
+        | doc_changed_tokens <(git -C "$ROOT" show "HEAD:$path" 2>/dev/null)
+      git -C "$ROOT" diff -U0 HEAD -- "$path" 2>/dev/null \
+        | doc_changed_tokens "$ROOT/$path"
+    } | sort -u
+  )
+  if [ -z "$tokens" ] || [ "$(wc -l <<<"$tokens")" -gt 12 ] \
+    || grep -qx FALLBACK <<<"$tokens"; then
+    printf '%s\n' pure-contract-unit
+    return 0
+  fi
+  while IFS= read -r token; do
+    if out=$(scripts_for_test_reference "$token"); then
+      refs+=("$out")
+    else
+      printf '%s\n' pure-contract-unit
+      return 0
+    fi
+  done <<<"$tokens"
+  printf '%s\n' "${refs[@]}"
+  scripts_for_test_reference "$path" || true
+}
+
+# Reads a -U0 diff on stdin and the post-image file as $1; prints the config/
+# or data/ paths named by the headings enclosing each changed line, or FALLBACK.
+doc_changed_tokens() {  # <post-image file>
+  awk '
+    function tokens(line,   out, rest) {
+      out = ""; rest = line
+      while (match(rest, /(config|data)\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)?/)) {
+        out = out " " substr(rest, RSTART, RLENGTH)
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      return out
+    }
+    FNR == NR {
+      if ($0 ~ /^@@/) {
+        plus = $0; sub(/^[^+]*\+/, "", plus); sub(/ .*/, "", plus)
+        n = split(plus, parts, ",")
+        start = parts[1] + 0; count = (n > 1) ? parts[2] + 0 : 1
+        if (count == 0) { if (start < 1) start = 1; changed[start] = 1 }
+        else for (i = start; i < start + count; i++) changed[i] = 1
+        sawdiff = 1
+      } else if ($0 ~ /^[-+]#/) { heading_edit = 1 }
+      next
+    }
+    /^## / { h2 = tokens($0); h3 = "" }
+    /^### / { h3 = tokens($0) }
+    FNR in changed { seen = seen h2 h3; if (h2 h3 == "") bare = 1 }
+    END {
+      if (!sawdiff) exit
+      if (heading_edit || bare) { print "FALLBACK"; exit }
+      n = split(seen, all, " ")
+      for (i = 1; i <= n; i++) print all[i]
+    }
+  ' /dev/stdin "$1"
+}
+
 # Conservative path → family map. Over-selects rather than under-selects.
 # Never expands to the complete suite.
 families_for_changed_path() {
@@ -1661,8 +1731,17 @@ families_for_changed_path() {
       printf '%s\n' __script__:fm-ci-workflow.test.sh
       printf '%s\n' __script__:fm-test-run.test.sh
       ;;
+    docs/configuration.md)
+      families_for_doc_sections "$path"
+      ;;
+    .github/workflows/*.yml)
+      # Only the workflow-contract tests read a workflow file by content; no
+      # other test names these files, so the whole family adds no signal.
+      printf '%s\n' __script__:fm-lint-workflows.test.sh
+      printf '%s\n' __script__:fm-ci-workflow.test.sh
+      ;;
     .github/*|.gitattributes|.tasks.toml|AGENTS.md|CLAUDE.md|CONTRIBUTING.md|\
-    docs/configuration.md|docs/supervision-protocols/*)
+    docs/supervision-protocols/*)
       printf '%s\n' pure-contract-unit
       ;;
     tests/git-config-helpers.sh)
@@ -1738,6 +1817,7 @@ select_changed() {
   if ! git -C "$ROOT" rev-parse --verify "$base" >/dev/null 2>&1; then
     die "changed-file base ref not found: $base (pass --base <ref>)"
   fi
+  SELECT_BASE=$base
 
   while IFS= read -r path; do
     [ -n "$path" ] || continue
