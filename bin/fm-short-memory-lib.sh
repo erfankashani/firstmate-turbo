@@ -136,6 +136,18 @@ fm_short_memory_captain_holds() {  # prints the ids the backlog holds for the ca
     }' "$DATA/backlog.md"
 }
 
+# Queued items with no hold and no blocker, one "<id> - <title>" line each.
+fm_short_memory_ready_items() {
+  [ -f "$DATA/backlog.md" ] || return 0
+  awk '
+    /^##[[:space:]]+/ { queued = ($0 ~ /^##[[:space:]]+Queued/); next }
+    queued && /^[-*][[:space:]]+\[ \]/ && !/\(hold[:-]/ && !/blocked-by:/ {
+      sub(/^[-*][[:space:]]+\[ \][[:space:]]+/, "")
+      sub(/[[:space:]]+\((repo|kind|priority|since):.*$/, "")
+      print
+    }' "$DATA/backlog.md" | tr -d '\r'
+}
+
 # 0 when <task> is idle on purpose: its newest event is a captain decision or a
 # declared or held wait, main has answered the captain since, and no
 # instruction to the worker is unread.

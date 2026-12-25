@@ -182,7 +182,7 @@ reset_home() {
   NOTE_TEXT=$'Waiting on the export decision.\nPROMISE: send the numbers tonight'
   worker 'needs-decision [key=fmt]: which format?'
   printf 'pr=%s\n' "$PR" >> "$STATE/demo.meta"
-  printf '## Queued\n- [ ] pick-name - Pick a name (hold: captain) (hold-kind: captain)\n## Done\n' > "$DATA/backlog.md"
+  printf '## Queued\n- [ ] pick-name - Pick a name (hold: captain) (hold-kind: captain)\n- [ ] ready-one - Ready one (repo: x) (kind: ship)\n- [ ] waits - Waits blocked-by: ready-one (repo: x)\n- [ ] parked - Parked (repo: x) (hold: fm-hold-v1:abc)\n## Done\n- [x] old - Old finished\n' > "$DATA/backlog.md"
   printf 'backend=tmux\ntarget=%%1\ntmux=\ntranscript=/old/transcript.jsonl\n' > "$STATE/.short-memory-session"
   said captain 'how is the export going?' 1000
 }
@@ -195,6 +195,7 @@ test_reset_records_hands_off_and_matches() {
   run_reset || fail "reset refused: $(cat "$TMP_ROOT/err")"
   assert_equals /clear "$(tail -n 1 "$TMP_ROOT/sent")" "the last thing sent"
   assert_contains "$(head -n 1 "$TMP_ROOT/sent")" "Firstmate operational input waiting" "the handoff request carrier"
+  assert_contains "$(cat "$STATE"/operational-inbox/*.msg 2>/dev/null)" "$DATA/rules-candidates.md" "the handoff request names the candidates file"
   before=$(cat "$BEFORE")
   for item in $'decision\tdemo:fmt' $'task\tdemo' $'pr-ready\tdemo '"$PR" $'held\tpick-name' $'promise\tsend the numbers tonight'; do
     assert_contains "$before" "$item" "open-items snapshot"
@@ -297,6 +298,8 @@ test_brief_fields() {
   assert_contains "$out" "  - export pipeline" "themes"
   assert_contains "$out" "  - promise: send the numbers tonight" "waiting for the captain"
   assert_contains "$out" "  - decision: demo:fmt" "open decision"
+  assert_contains "$out" "Ready to start:"$'\n'"  - ready-one - Ready one" "ready queued item"
+  case "$out" in *waits*|*parked*|*"old - "*|*"pick-name - "*) fail "held, blocked, or done items must not be listed as ready" ;; esac
   assert_contains "$out" "New context after reading the handoff: 22k tokens (was 180k tokens)." "new context size"
   assert_contains "$out" "/old.jsonl" "old transcript"
   assert_contains "$(handoff)" "brief" "the handoff tells main to open with the brief"

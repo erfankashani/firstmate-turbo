@@ -14,7 +14,7 @@
 #   fm-short-memory.sh brief        print the captain's brief of the handoff,
 #                                   which the new session's first message opens
 #                                   with (trigger, sizes, finished and ongoing
-#                                   tasks, themes, what waits for the captain)
+#                                   tasks, themes, what waits for the captain, ready queued items)
 #
 # Both reset forms refuse while the captain is away, and stop without clearing
 # when main is busy, its composer holds text, the captain speaks during the
@@ -110,7 +110,9 @@ reset_session() {
   rm -f "$NOTE" "$PENDING"
   body="This conversation is about to be cleared to keep main's history short (config/short-memory). Do only this, then reply exactly: handoff written
 1. Anything that exists only in this conversation and must survive - a promise to the captain, an unanswered question to the captain, a captain instruction or ruling not yet recorded - goes into its durable record now (backlog item or captain hold).
-2. Write a handoff note of at most 40 lines to $NOTE: what is under way, what you were about to do, and what the captain is waiting on. Add one line starting 'PROMISE: ' for each promise you made that is still open, and one line starting 'THEME: ' (at most 5) for each bigger-picture theme of what the captain and you worked on today. Do not copy what the session-start digest already prints.
+2. Capture what the captain said in passing: each idea, goal, or fact not yet in a durable record goes into the relevant backlog item's note (read the current note first and replace its considered body, do not append), or a new queued item when none fits. Each next step you did not do becomes a queued backlog item (blocked-by when it depends on another). Correct any task note this conversation made stale.
+3. Anything that sounds like a standing captain preference or a fleet-wide learning goes to $DATA/rules-candidates.md for the captain's rules review: one line '<date> | <candidate> | <short source pointer>', skipping a line already present. Never write data/captain.md, data/captain-shared.md, or data/learnings.md.
+4. Write a handoff note of at most 40 lines to $NOTE: what is under way, what you were about to do, and what the captain is waiting on. Add one line starting 'PROMISE: ' for each promise you made that is still open, and one line starting 'THEME: ' (at most 5) for each bigger-picture theme of what the captain and you worked on today. Do not copy what the session-start digest already prints.
 The next session starts from the session-start digest plus this note, and checks current state before acting on the note."
   fm_operational_record_write "$STATE" watcher "$body" line || stop "the handoff request could not be recorded"
   started=$(date +%s)
@@ -195,7 +197,7 @@ kilo() {  # <tokens>
 }
 
 brief() {
-  local trigger quiet tokens old finished open new waiting ongoing themes
+  local trigger quiet tokens old finished open new waiting ready ongoing themes
   [ -f "$BRIEF" ] || { echo "short-memory: no handoff brief is recorded" >&2; exit 1; }
   trigger=$(brief_field trigger)
   quiet=$(($(brief_field quiet) / 60))
@@ -204,6 +206,7 @@ brief() {
   finished=$(brief_field finished)
   open=$(cat "$BEFORE" 2>/dev/null)
   waiting=$(printf '%s\n' "$open" | awk -F '\t' '$1 ~ /^(decision|pr-ready|held|outcome|promise)$/ { print "  - " $1 ": " $2 }')
+  ready=$(fm_short_memory_ready_items | awk -v cap="${FM_SHORT_MEMORY_READY_CAP:-10}" 'NR <= cap { print "  - " $0 } END { if (NR > cap) print "  - and " NR - cap " more in the backlog" }')
   ongoing=$(printf '%s\n' "$open" | awk -F '\t' -v done=" $finished " '$1 == "task" && index(done, " " $2 " ") == 0 { printf "%s ", $2 }')
   themes=$(sed -n 's/^THEME:[[:space:]]*/  - /p' "$NOTE" 2>/dev/null)
   new=$(new_context_tokens "$old")
@@ -217,6 +220,7 @@ brief() {
   printf 'Ongoing: %s\n' "${ongoing:-none}"
   printf "Today's themes:\n%s\n" "${themes:-  - none recorded}"
   printf 'Waiting for your attention:\n%s\n' "${waiting:-  - nothing}"
+  printf 'Ready to start:\n%s\n' "${ready:-  - nothing}"
   printf 'New context after reading the handoff: %s (was %s).\n' "$(kilo "$new")" "$(kilo "$tokens")"
   printf 'Earlier transcript: %s\n' "$old"
 }
