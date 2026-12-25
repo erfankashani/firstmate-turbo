@@ -2454,6 +2454,10 @@ SH
         TMUX=synthetic-pane GOTMPDIR=/synthetic/gotmp \
         "$pane_shell" -c "printf %s \"\$PATH\"") \
         || fail "could not read $pane_shell startup PATH"
+      # Spawn appends the directory of any axi tool it resolves (here the fakebin).
+      if [ -e "$FAKEBIN_DIR/tasks-axi" ] || [ -e "$FAKEBIN_DIR/gh-axi" ] || [ -e "$FAKEBIN_DIR/quota-axi" ]; then
+        pane_path="$pane_path:$FAKEBIN_DIR"
+      fi
       result=$(env -i HOME="$HOME_DIR/user-home" PATH=/usr/bin:/bin TERM=xterm \
       TMUX=synthetic-pane GOTMPDIR=/synthetic/gotmp \
       FM_TEST_AMBIENT_SENTINEL=synthetic-unrelated FM_TEST_ALLOWED="$value" FM_TEST_EMPTY='' \
