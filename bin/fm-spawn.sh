@@ -444,9 +444,9 @@
 #   prevents equal task ids in different Firstmate homes from sharing a file.
 #   Spawn refuses an unsafe pre-existing task temp root or launch namespace, and
 #   task teardown removes only the current home's launch namespace.
-# Axi tool PATH: every launch appends the directories of the tasks-axi, gh-axi
-#   and quota-axi this process resolves to the worker's PATH (an export in the
-#   launch, so it holds under launch-env-allowlist and on relaunch).
+# Axi tool PATH: every pane launch appends the directories of the tasks-axi, gh-axi
+#   and quota-axi this process resolves to the worker pane's PATH (a pre-launch
+#   pane export, forwarded by the launch-env-allowlist floor).
 # Launch environment (config/launch-env-allowlist):
 #   Absent means unchanged ambient inheritance. A present readable regular file
 #   opts every supported command-line launch (ship, scout, secondmate, raw
@@ -8236,21 +8236,6 @@ fi
 # launch and the launch-env-allowlist `env -i` wrapper.
 LAUNCH="export FM_TASK_INBOX=$(shell_quote "$STATE_REAL/$ID.inbox"); $LAUNCH"
 LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
-# Workers run in a fresh pane shell whose PATH may lack the directories holding
-# the axi tools this process resolves (tasks-axi, gh-axi, quota-axi), so append
-# them to the launch PATH. Appending keeps the pane's own tools first, and being
-# an export inside the launch it survives the launch-env-allowlist `env -i`
-# wrapper and relaunch.
-AXI_PATH_DIRS=
-for axi_tool in tasks-axi gh-axi quota-axi; do
-  axi_bin=$(command -v "$axi_tool" 2>/dev/null) || continue
-  case "$axi_bin" in /*) ;; *) continue ;; esac
-  axi_dir=${axi_bin%/*}
-  case ":$AXI_PATH_DIRS:" in *":$axi_dir:"*) continue ;; esac
-  AXI_PATH_DIRS="${AXI_PATH_DIRS:+$AXI_PATH_DIRS:}$axi_dir"
-done
-# shellcheck disable=SC2016
-[ -z "$AXI_PATH_DIRS" ] || LAUNCH="export PATH=\"\${PATH:+\$PATH:}\"$(shell_quote "$AXI_PATH_DIRS"); $LAUNCH"
 # A lean home's gated projects push to its lean pipeline home, so every worker
 # harness has to drive that one.
 if [ "$CLAUDE_LEAN" = 1 ] && [ "$KIND" != secondmate ]; then
@@ -8341,6 +8326,19 @@ spawn_send_text_line "$T" "export GOTMPDIR=$TASK_TMP/gotmp"
 # pre-launch channel, so later commands in that shell inherit it too. The launch
 # command independently establishes the value for the agent process itself.
 spawn_send_text_line "$T" "export COMPACT_ADVISER_DISABLE=1"
+# The pane shell may lack the directories of the axi tools this process resolves
+# (tasks-axi, gh-axi, quota-axi), so append them; the pane's own tools stay first
+# and the launch-env-allowlist floor forwards the resulting PATH.
+AXI_PATH_DIRS=
+for axi_tool in tasks-axi gh-axi quota-axi; do
+  axi_bin=$(command -v "$axi_tool" 2>/dev/null) || continue
+  case "$axi_bin" in /*) ;; *) continue ;; esac
+  axi_dir=${axi_bin%/*}
+  case ":$AXI_PATH_DIRS:" in *":$axi_dir:"*) continue ;; esac
+  AXI_PATH_DIRS="${AXI_PATH_DIRS:+$AXI_PATH_DIRS:}$axi_dir"
+done
+# shellcheck disable=SC2016
+[ -z "$AXI_PATH_DIRS" ] || spawn_send_text_line "$T" "export PATH=\"\${PATH:+\$PATH:}\"$(shell_quote "$AXI_PATH_DIRS")"
 if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
   spawn_send_text_line "$T" "export LAVISH_AXI_HOST=$(shell_quote "$LAVISH_AXI_HOST")"
 fi
