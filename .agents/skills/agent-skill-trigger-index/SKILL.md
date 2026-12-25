@@ -19,6 +19,7 @@ These skills are not captain-invocable; load them only at their precise triggers
 - `ship-landing` - load when a ship reports a PR or ready branch, when deciding or monitoring landing, and before task cleanup.
 - `retro` - load when an inbox note says a daily or weekly retro is due, before dispatching the retro scout, when relaying a retro's findings, and when the captain answers adopt or reject on a retro recommendation.
 - `scout-completion` - load when a scout reports completion, presents a visual artifact for iteration, or is being considered for promotion to implementation.
+- `coherence-audit` - load when an inbox note says the monthly coherence audit is due, before dispatching a coherence-audit scout, and when relaying its findings or the captain's answers on its board.
 - `quota-array-dispatch` - load before choosing among a matched crew-dispatch profile array from current quota-axi default TOON.
 - `harness-adapters` - load before spawning or recovering a crewmate or secondmate, handling a trust dialog, sending a harness-specific skill invocation, interrupting or exiting an agent, resuming an exited agent, or verifying a new harness adapter.
 - `firstmate-orca` - load before switching to Orca, spawning or supervising Orca-backed work, smoke-testing Orca backend behavior, debugging Orca task state, or reconciling Orca-backed task metadata.
