@@ -26,6 +26,7 @@ import collections
 import concurrent.futures
 import functools
 import glob
+import hashlib
 import http.server
 import importlib.util
 import json
@@ -75,6 +76,12 @@ def price(model, inp, out, read, write5, write1):
     return usd * factor if limit and inp + read + write5 + write1 > limit else usd
 
 
+def page_version():
+    """Changes whenever the page or this server changes, so an open tab can tell it is stale."""
+    page = read_text(os.path.join(BIN, "fm-dashboard.html"))
+    return hashlib.sha1((page + SERVER_VERSION).encode()).hexdigest()[:12]
+
+
 def read_text(path, tail=None, head=None):
     try:
         with open(path, "rb") as f:
@@ -83,6 +90,9 @@ def read_text(path, tail=None, head=None):
             return f.read(head).decode("utf-8", "replace")
     except OSError:
         return ""
+
+
+SERVER_VERSION = read_text(os.path.abspath(__file__))  # read once: a restart is what adopts a changed server
 
 
 def config_lines(home, name, config=None):
@@ -720,7 +730,8 @@ class Dashboard:
                 errors.append(cached.error)
         return {"now": time.time(), "snapshot_at": snapshot_at, "homes": [labels[h] for h in homes],
                 "unread_homes": [labels[h] for h in homes if h not in self.snapshots.data],
-                "workers": cards, "holds": held, "usage": usage, "machine": machine, "errors": errors}
+                "workers": cards, "holds": held, "usage": usage, "machine": machine, "errors": errors,
+                "version": page_version()}
 
     def artifacts(self):
         homes, _ = self.homes.all()
@@ -744,7 +755,8 @@ def make_handler(dashboard, hosts):
             path, _, query = self.path.partition("?")
             ident = urllib.parse.parse_qs(query).get("id", [""])[0]
             if path == "/":
-                return self.reply(200, "text/html", read_text(os.path.join(BIN, "fm-dashboard.html")))
+                page = read_text(os.path.join(BIN, "fm-dashboard.html")).replace("__PAGE_VERSION__", page_version())
+                return self.reply(200, "text/html", page)
             if path == "/api/state":
                 return self.reply(200, "application/json", json.dumps(dashboard.state()))
             if path == "/api/artifacts":
