@@ -18,6 +18,9 @@ set -u
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$ROOT/bin/fm-timeout-lib.sh"
 
+# The runner's pull-request target must not decide a fixture's lint base.
+unset GITHUB_BASE_REF
+
 LINT="$ROOT/bin/fm-lint.sh"
 INSTALLER="$ROOT/bin/fm-install-shellcheck.sh"
 # The pinned version, read from the single source (the one owner itself).
@@ -281,10 +284,15 @@ test_local_base_is_the_default_branch() {
     || fail "default-base selection failed"$'\n'"$out"
   assert_contains "$(cat "$mb_log")" "merge-base origin/turbo HEAD" "local runs did not diff against the default branch"
   : > "$mb_log"
-  PATH="$fakebin:$PATH" GITHUB_ACTIONS=true FM_LINT_JOBS=1 FM_TEST_GIT_BRANCH=feature \
-    FM_TEST_GIT_ORIGIN_HEAD=origin/turbo FM_TEST_GIT_MB_LOG="$mb_log" "$LINT" --changed --list-files >/dev/null 2>&1 || true
-  assert_not_contains "$(cat "$mb_log")" "origin/turbo" "CI base selection changed"
-  pass "fm-lint.sh local changed-file mode diffs against the default branch, CI unchanged"
+  PATH="$fakebin:$PATH" GITHUB_ACTIONS=true GITHUB_BASE_REF=turbo FM_LINT_JOBS=1 FM_TEST_GIT_BRANCH=feature \
+    FM_TEST_GIT_REFS=origin/turbo FM_TEST_GIT_ORIGIN_HEAD=origin/release FM_TEST_GIT_MB_LOG="$mb_log" "$LINT" --changed --list-files >/dev/null 2>&1 || true
+  assert_contains "$(cat "$mb_log")" "merge-base origin/turbo HEAD" "CI did not diff against the pull request target"
+  assert_not_contains "$(cat "$mb_log")" "origin/main" "CI diffed against a mainline"
+  : > "$mb_log"
+  PATH="$fakebin:$PATH" GITHUB_ACTIONS=true GITHUB_BASE_REF=turbo FM_LINT_JOBS=1 FM_TEST_GIT_BRANCH=feature \
+    FM_TEST_GIT_MB_LOG="$mb_log" "$LINT" --changed --base origin/other --list-files >/dev/null 2>&1 || true
+  assert_contains "$(cat "$mb_log")" "merge-base origin/other HEAD" "an explicit --base did not win"
+  pass "fm-lint.sh diffs the pull request target in CI, the default branch locally, and an explicit --base over both"
 }
 
 test_now_ms_accepts_any_decimal_separator() {
@@ -439,6 +447,7 @@ case "$*" in
     ;;
   "rev-parse --verify -q "*)
     [ "${4:-}" != "${FM_TEST_GIT_ORIGIN_HEAD:-none}" ] || exit 0
+    case " ${FM_TEST_GIT_REFS:-} " in *" ${4:-} "*) exit 0 ;; esac
     exit 1
     ;;
   "merge-base "*)
@@ -1179,6 +1188,7 @@ test_changed_mode_hides_cross_file_codes_that_ci_still_sees() {
   mkdir -p "$test_root/bin/backends" "$test_root/tests" "$test_root/.github/workflows"
   lint="$test_root/bin/fm-lint.sh"
   cp "$LINT" "$lint"
+  cp "$ROOT/bin/fm-changed-base.sh" "$(dirname "$lint")/"
   cp "$ROOT/bin/fm-lint-workflows.sh" "$test_root/bin/"
   cp "$ROOT"/.github/workflows/* "$test_root/.github/workflows/"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$test_root/bin/backends/noop.sh"
@@ -1732,6 +1742,7 @@ test_rejects_direct_beads_cli_invocations() {
   mkdir -p "$tmp/repo/bin/backends" "$tmp/repo/tests"
   lint_copy="$tmp/repo/bin/fm-lint.sh"
   cp "$LINT" "$lint_copy"
+  cp "$ROOT/bin/fm-changed-base.sh" "$(dirname "$lint_copy")/"
   cat > "$tmp/repo/bin/fm-lint-workflows.sh" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -1784,6 +1795,7 @@ test_rejects_direct_beads_cli_in_explicit_core_path() {
   lint_copy="$tmp/repo/bin/fm-lint.sh"
   target="$tmp/repo/bin/direct-beads.sh"
   cp "$LINT" "$lint_copy"
+  cp "$ROOT/bin/fm-changed-base.sh" "$(dirname "$lint_copy")/"
   printf '#!/usr/bin/env bash\nbd close fm-example\n' > "$target"
   chmod +x "$lint_copy"
   fm_lint_stub_shellcheck "$fakebin" "$log"
@@ -2409,6 +2421,7 @@ test_require_bounds_refuses_when_enforcement_is_missing() {
   lone_dir="$tmp/lone"
   mkdir -p "$lone_dir"
   cp "$LINT" "$lone_dir/fm-lint.sh"
+  cp "$ROOT/bin/fm-changed-base.sh" "$(dirname "$lone_dir/fm-lint.sh")/"
   chmod +x "$lone_dir/fm-lint.sh"
   rc=0
   out=$(PATH="$fakebin:$PATH" FM_LINT_REQUIRE_BOUNDS=1 \
@@ -2497,6 +2510,7 @@ test_sidecar_result_exit_reflects_final_status() {
   roots_log="$tmp/lint.roots.tsv"
   mkdir -p "$tmp/repo/bin/backends" "$tmp/repo/tests" "$tmp/repo/.github/workflows"
   cp "$LINT" "$tmp/repo/bin/fm-lint.sh"
+  cp "$ROOT/bin/fm-changed-base.sh" "$(dirname "$tmp/repo/bin/fm-lint.sh")/"
   cp "$ROOT/bin/fm-timeout-lib.sh" "$tmp/repo/bin/fm-timeout-lib.sh"
   cat > "$tmp/repo/bin/fm-lint-workflows.sh" <<'SH'
 #!/usr/bin/env bash

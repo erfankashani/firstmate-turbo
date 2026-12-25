@@ -64,7 +64,7 @@ if [ "${#scripts[@]}" -gt 0 ]; then
   [ -z "$base" ] || die "--base selects changed files; it cannot be combined with script paths"
   listed=$("$RUNNER" --list "${scripts[@]}") || exit 2
 else
-  base=${base:-origin/main}
+  base=$("$ROOT/bin/fm-changed-base.sh" "$ROOT" "$base") || exit 2
   listed=$("$RUNNER" --list --changed --base "$base") || exit 2
 fi
 selected=()

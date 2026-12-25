@@ -23,7 +23,7 @@
 # With no explicit paths, the file set and source-following posture depend
 # on context:
 #   - In CI without --changed, on the main branch, or when no merge-base
-#     against origin/main (or local main) can be found, it lints the full
+#     against the base ref (bin/fm-changed-base.sh) can be found, it lints the full
 #     canonical set: bin/*.sh bin/backends/*.sh tests/*.sh, with
 #     --external-sources and full dataflow first. Main-push CI and any run
 #     that changes lint tooling keep this full gate; memory failures may take
@@ -92,9 +92,9 @@
 # fallback below. Without FM_LINT_REQUIRE_BOUNDS, a root that still fails for
 # memory is reported SKIPPED (reason=memory-skipped) and does not fail the run:
 # CI covers it.
-# FM_LINT_GUARD_POLL (default 0.2 seconds) sets the polling interval. A local
-# run (no explicit paths, not CI) diffs against origin/HEAD, the default
-# branch, so a fork whose mainline is not main is not diffed against main.
+# FM_LINT_GUARD_POLL (default 0.2 seconds) sets the polling interval. The diff
+# base for --changed and local runs is owned by bin/fm-changed-base.sh: --base
+# <ref>, else the pull request target in CI, else the default branch (origin/HEAD).
 #
 # If a source-following root exits with a memory failure, it is retried once
 # without --external-sources under the same memory limit and only the time
@@ -133,6 +133,7 @@
 #   fm-lint.sh <path>...               lint explicit roots with the same config
 #   fm-lint.sh --jobs <1|2> [path]...  override concurrent worker count
 #   fm-lint.sh --partition <k>of<n>     lint one canonical CI partition (see fallback above)
+#   fm-lint.sh --base <ref> ...         diff base for --changed (default: bin/fm-changed-base.sh)
 #   fm-lint.sh --changed ...            lint changed canonical roots (CI pull requests keep source-aware analysis; sourced helpers and lint-definition files upgrade to the full set)
 #   fm-lint.sh --telemetry <path> ...  write a quiet metrics snapshot
 #   fm-lint.sh --required-version      print the ShellCheck pin
@@ -802,6 +803,7 @@ ANALYSIS_MODE=full
 PARTITION=
 PARTITION_REQUESTED=0
 FORCE_CHANGED=0
+CHANGED_BASE=
 LIST_FILES=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -836,6 +838,15 @@ while [ "$#" -gt 0 ]; do
       ;;
     --changed)
       FORCE_CHANGED=1
+      shift
+      ;;
+    --base)
+      [ "$#" -ge 2 ] || { printf 'fm-lint.sh: --base requires a git ref.\n' >&2; exit 2; }
+      CHANGED_BASE=$2
+      shift 2
+      ;;
+    --base=*)
+      CHANGED_BASE=${1#*=}
       shift
       ;;
     --fast)
@@ -896,29 +907,11 @@ if [ "$FAST" -eq 1 ] && { [ "${GITHUB_ACTIONS:-}" = true ] || [ "${CI:-}" = true
   exit 2
 fi
 
-# fm_lint_changed_base_ref prints the ref to diff the working branch against:
-# the local origin/main tracking ref when present, else local main. Returns
-# nonzero when neither is resolvable, which the caller treats as "no
-# merge-base found" and falls back to a full lint.
+# fm_lint_changed_base_ref prints the ref to diff the working branch against,
+# as chosen by bin/fm-changed-base.sh (the single owner). A nonzero return is
+# treated by the caller as "no merge-base found".
 fm_lint_changed_base_ref() {
-  local head_ref
-  # Locally the default branch is the base, so a fork whose mainline is not
-  # main is not diffed against an unrelated upstream main.
-  if [ "${FORCE_CHANGED:-0}" -eq 0 ] && [ "${GITHUB_ACTIONS:-}" != true ] && [ "${CI:-}" != true ] \
-    && head_ref=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null) \
-    && git rev-parse --verify -q "$head_ref" >/dev/null 2>&1; then
-    printf '%s\n' "$head_ref"
-    return 0
-  fi
-  if git rev-parse --verify -q origin/main >/dev/null 2>&1; then
-    printf 'origin/main\n'
-    return 0
-  fi
-  if git rev-parse --verify -q main >/dev/null 2>&1; then
-    printf 'main\n'
-    return 0
-  fi
-  return 1
+  "$SELF_DIR/fm-changed-base.sh" "$ROOT" "$CHANGED_BASE"
 }
 
 # fm_lint_is_canonical_root tests membership in the canonical set (a direct
@@ -1083,7 +1076,7 @@ else
         full_lint=0
       fi
     elif [ "$FORCE_CHANGED" -eq 1 ]; then
-      printf 'fm-lint.sh: --changed needs a merge-base against origin/main or main.\n' >&2
+      printf 'fm-lint.sh: --changed needs a merge-base against the base ref (see bin/fm-changed-base.sh).\n' >&2
       exit 2
     fi
   fi

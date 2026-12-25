@@ -12,7 +12,7 @@
 #   fm-test-linux.sh -h|--help
 #
 # With no test paths, the tests are the tests/*.test.sh files that differ from
-# the merge base with --base (default: origin/main, else main), including
+# the merge base with --base (default: bin/fm-changed-base.sh), including
 # uncommitted and untracked ones. A local clone of the repo, overlaid with the
 # working tree files, is mounted read-write from a scratch directory, so tests
 # see git history and the checkout is never modified. Tests run as the host
@@ -54,12 +54,7 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 dockerfile_dir="$script_dir/../tests/linux"
 
 if [ ${#tests[@]} -eq 0 ]; then
-  if [ -z "$base" ]; then
-    for ref in origin/main main; do
-      if git -C "$root" rev-parse --verify --quiet "$ref^{commit}" >/dev/null; then base=$ref; break; fi
-    done
-  fi
-  [ -n "$base" ] || die "no origin/main or main to compare against; pass --base <git-ref>"
+  base=$("$script_dir/fm-changed-base.sh" "$root" "$base") || exit 2
   merge_base=$(git -C "$root" merge-base HEAD "$base") || die "no merge base with $base"
   while IFS= read -r path; do
     [ -f "$root/$path" ] && tests+=("$path")

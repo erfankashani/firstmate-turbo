@@ -571,7 +571,7 @@ jobs:
       - name: Run the tests selected by the diff
         run: |
           set -eu
-          bin/fm-test-run.sh --changed --base "origin/${{ github.base_ref }}"
+          bin/fm-test-run.sh --changed
 
   # Aggregate per-lane timing into one summary artifact for critical-path review.
   tests-timing-aggregate:
