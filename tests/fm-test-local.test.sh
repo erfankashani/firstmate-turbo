@@ -20,7 +20,7 @@ make_repo() {  # <dir> <name=body>...
   local repo=$1 pair
   shift
   mkdir -p "$repo/bin" "$repo/tests"
-  cp "$ROOT/bin/fm-test-local.sh" "$ROOT/bin/fm-test-run.sh" "$ROOT/bin/fm-progress.sh" "$repo/bin/"
+  cp "$ROOT/bin/fm-test-local.sh" "$ROOT/bin/fm-changed-base.sh" "$ROOT/bin/fm-test-run.sh" "$ROOT/bin/fm-progress.sh" "$repo/bin/"
   cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
   cat >"$repo/bin/fm-timeout-lib.sh" <<'SH'
 fm_run_timed() {
