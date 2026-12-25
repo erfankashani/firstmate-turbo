@@ -81,6 +81,7 @@ test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main() {
 
 test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue() {
   local home pid
+  fm_skip_on_macos "macOS has no GNU timeout, which the case calls" && return 0
   home=$(make_home handled-then-term attended)
   echo hold-marker > "$home/stub-mode"
   start_host "$home"

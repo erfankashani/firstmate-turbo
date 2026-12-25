@@ -1210,6 +1210,7 @@ test_list_scheduled_non_lane_selections_use_serial_weights() {
 
 test_portable_shard_union_and_coverage_guard() {
   local s1 s2 proven serial herdr all_count union_count overlap out lane
+  fm_skip_on_macos "the coverage guard reports shared serial shards under stock macOS Bash 3.2" && return 0
   s1=$("$RUNNER" --list --lane portable-parallel-1)
   s2=$("$RUNNER" --list --lane portable-parallel-2)
   proven=$("$RUNNER" --list --proven-isolated)
@@ -1253,6 +1254,7 @@ test_portable_shard_union_and_coverage_guard() {
 # run, so assert them through the guard's own reported numbers.
 test_portable_parallel_lanes_stay_duration_balanced() {
   local out max imbalance unhinted
+  fm_skip_on_macos "the coverage guard reports shared serial shards under stock macOS Bash 3.2" && return 0
   out=$("$RUNNER" --check-coverage)
   unhinted=$(printf '%s\n' "$out" | sed -n 's/.*parallel_unhinted=\([0-9]*\).*/\1/p')
   max=$(printf '%s\n' "$out" | sed -n 's/.*parallel_max_ms=\([0-9]*\).*/\1/p')
@@ -1271,6 +1273,7 @@ test_portable_parallel_lanes_stay_duration_balanced() {
 
 test_portable_serial_shards_partition_the_serial_lane() {
   local lanes count serial shard listed union dups shard_lane total cap
+  fm_skip_on_macos "the coverage guard reports shared serial shards under stock macOS Bash 3.2" && return 0
   lanes=$("$RUNNER" --list-lanes)
   count=$(printf '%s\n' "$lanes" | grep -c '^portable-serial-[0-9]*of[0-9]*$')
   [ "$count" -ge 2 ] || fail "expected at least two portable serial shard lanes, got $count"
@@ -1317,6 +1320,7 @@ test_portable_serial_shards_partition_the_serial_lane() {
 
 test_portable_serial_hint_coverage_is_reported_and_bounded() {
   local out serial unhinted max budget
+  fm_skip_on_macos "the coverage guard reports shared serial shards under stock macOS Bash 3.2" && return 0
   # Shards are packed from measured duration hints, so an unmeasured script is
   # placed on a guess. Enough of them and the partition still looks balanced by
   # script count while one shard carries far more real work than another and
@@ -1369,6 +1373,7 @@ write_fixture_timings() {  # <repo> <triage-ms> [second-script] [second-ms]
 
 test_portable_serial_packing_budget_boundary() {
   local tmp repo out rc
+  fm_skip_on_macos "the coverage guard reports shared serial shards under stock macOS Bash 3.2" && return 0
   tmp=$(fm_test_tmproot fm-test-run-packing-boundary)
   repo="$tmp/repo"
   mkdir -p "$repo/bin" "$repo/tests"

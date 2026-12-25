@@ -73,12 +73,19 @@ Fix it.
 
 ## 4. Known Mac false failures
 
-Do not chase these or adapt tests to them:
+These cases fail on macOS only for an OS reason.
+Each one starts with `fm_skip_on_macos "<reason>" && return 0` from `tests/lib.sh`, which prints a `skip - <reason>` line and no `ok -` line, so a skip is visible and never counts as a pass.
+CI runs them in full on Linux.
+Do not chase them, and do not skip a case that fails for a real bug.
 
-- GNU `timeout` is missing;
-- the stock shell is Bash 3.2 (a `set -u` crash in a `bin/` script is still a real bug);
-- the Claude `rm` guard wrapper slows delete-heavy tests;
-- the 40-way session lock race in `fm-session-start` outlasts its own hold limit and reports extra winners.
+- GNU `timeout` is missing: `tests/fm-bootstrap.test.sh` (three record-hygiene watcher cases), `tests/fm-record-export-remote-home.test.sh` (both cases), `tests/fm-supervision-host.test.sh` (the handled-then-TERM case).
+- The stock shell is Bash 3.2 and the coverage guard of `bin/fm-test-run.sh --check-coverage` reports shared serial shards: five cases in `tests/fm-test-run.test.sh` (shard union, parallel balance, serial partition, serial hint coverage, packing budget).
+- macOS kills a copy of `/bin/bash` (SIGKILL, exit 137), so the case that runs the Codex hook under a copied `codex`-named shell cannot start: `test_codex_sessionstart_hook_chain_selects_the_codex_protocol` in `tests/fm-session-start.test.sh`.
+- The 40-way session lock race in `fm-session-start` outlasts its own hold limit and reports extra winners: `test_session_lock_concurrent_single_winner` in `tests/fm-session-start.test.sh`.
+
+Still not skipped, because no single case owns them: the Claude `rm` guard wrapper slows delete-heavy tests, which `bin/fm-test-local.sh` reports as cut at its local bound.
+A `set -u` crash in a `bin/` script under Bash 3.2 is still a real bug.
+No test fails on the Linux runners for being macOS-only, so there is no skip-unless-macOS case.
 
 ## 5. Setup and cleanup are code
 

@@ -363,6 +363,7 @@ test_record_hygiene_absent_flag_is_inert() {
 
 test_record_hygiene_watcher_absent_flag_is_inert() {
   local case_dir status
+  fm_skip_on_macos "macOS has no GNU timeout, which the case calls" && return 0
   case_dir="$TMP_ROOT/record-hygiene-watcher-off"
   mkdir -p "$case_dir/home"/{state,data,config}
   printf 'kind=ship\nbackend=tmux\n' > "$case_dir/home/state/hygiene.meta"
@@ -384,6 +385,7 @@ test_record_hygiene_watcher_absent_flag_is_inert() {
 
 test_record_hygiene_reclaims_stale_running_marker() {
   local case_dir status tries
+  fm_skip_on_macos "macOS has no GNU timeout, which the case calls" && return 0
   case_dir="$TMP_ROOT/record-hygiene-stale-marker"
   mkdir -p "$case_dir/home"/{state,data,config}
   : > "$case_dir/home/config/record-hygiene"
@@ -410,6 +412,7 @@ test_record_hygiene_reclaims_stale_running_marker() {
 
 test_record_hygiene_watcher_data_is_defined() {
   local case_dir status
+  fm_skip_on_macos "macOS has no GNU timeout, which the case calls" && return 0
   case_dir="$TMP_ROOT/record-hygiene-watcher-data"
   mkdir -p "$case_dir/home"/{state,data,config}
   : > "$case_dir/home/config/record-hygiene"

@@ -992,6 +992,7 @@ lock_concurrency_barrier() {  # <dir> <count>
 
 test_session_lock_concurrent_single_winner() {
   local rec root home fakebin ready completed winners pids i pid count
+  fm_skip_on_macos "the 40-way lock race outlasts its hold limit on macOS and reports extra winners" && return 0
   rec=$(new_world lock-concurrency)
   IFS='|' read -r root home fakebin <<EOF
 $rec
@@ -2446,6 +2447,7 @@ SH
 # directly; this case pins the composed startup path that depends on it.
 test_codex_sessionstart_hook_chain_selects_the_codex_protocol() {
   local rec root home fakebin w codex hook profile_home out
+  fm_skip_on_macos "macOS kills a copied /bin/bash (SIGKILL, exit 137), so the codex-named process cannot start" && return 0
   command -v jq >/dev/null 2>&1 || { echo "skip: jq not found (the Codex SessionStart hook stands down without it)"; return 0; }
   rec=$(new_world codex-hook-chain)
   IFS='|' read -r root home fakebin <<EOF

@@ -59,6 +59,7 @@ run_remote_teardown() {  # <home> <output-prefix>
 
 test_remote_home_teardown_commits_before_deleting() {
   local home export_root archive rc=0
+  fm_skip_on_macos "macOS has no GNU timeout, which the case calls" && return 0
   home=$(make_remote_home success)
   export_root="$TMP_ROOT/success/export"
   printf '%s\n' "$export_root" > "$home/config/record-export-root"
@@ -78,6 +79,7 @@ test_remote_home_teardown_commits_before_deleting() {
 
 test_remote_home_teardown_preserves_sources_when_archive_fails() {
   local home export_root outside rc=0
+  fm_skip_on_macos "macOS has no GNU timeout, which the case calls" && return 0
   home=$(make_remote_home failure)
   export_root="$TMP_ROOT/failure/export"
   outside="$TMP_ROOT/failure/outside"
