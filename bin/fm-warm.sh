@@ -248,7 +248,7 @@ end_session() {  # <id>
   old_log=$(transcript "$id") && printf 'Old transcript, read only if a detail is missing: %s\n' "$old_log" >> "$DATA/$id/handoff.md"
   withdraw "$id"
   [ "$(last_verb "$id")" != 'done' ] || mid=0
-  if out=$(fm_run_timed 180 "$SCRIPT_DIR/fm-control.sh" "$id" exit 2>&1); then
+  if out=$(fm_run_timed 180 "$SCRIPT_DIR/fm-control.sh" "$id" exit --stop-tasks 2>&1); then
     rec_write "$id" phase=ended "reason=$(rec_get "$id" reason)" "resets=$(rec_get "$id" resets)" "mid=$mid"
   else
     rec_write "$id" phase=failed "sig=$(activity "$id")"

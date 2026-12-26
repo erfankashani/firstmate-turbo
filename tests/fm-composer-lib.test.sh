@@ -208,7 +208,7 @@ test_matrix_claude_named_session_titled_rule() {
   # A multiword session name renders the same way, at the same width.
   multi='────────────────── Andrew Chen ─'
   assert_screen "multiword named claude idle on herdr" empty "$CAPS_STYLED" \
-    "${idle/"$titled"/"$multi"}" '' "$claude_idle"
+    "${idle/"$titled"/$multi}" '' "$claude_idle"
   assert_screen "multiword named claude typed on herdr" pending "$CAPS_STYLED" \
     "transcript line"$'\n'"$multi"$'\n'"❯ fix the login bug"$'\n'"$rule" '' "$claude_idle"
   # Claude's prompt suggestion is dim ghost text, not input.
@@ -1935,6 +1935,21 @@ test_dialog_classification_without_a_sink() {
   pass "classifying a Claude picker without a sink preserves its verdict, and release leaves a caller RETURN trap"
 }
 
+test_claude_2_1_358_lowercase_footer_is_the_exit_picker() {
+  local screen out
+  screen=$(printf '%s\n' \
+    'Background work is running' \
+    'The following will stop when you exit:' \
+    'shell · Sleep 600 seconds in background' \
+    '❯ 1. Exit and stop tasks' \
+    '  2. Move to background and exit' \
+    '  3. Stay' \
+    'enter to confirm · esc to cancel')
+  out=$(fm_composer_blocking_dialog "$screen")
+  [ "$out" = 'Claude background-task exit picker' ] || fail "the 2.1.358 lowercase footer must be the exit picker, got '$out'"
+  pass "the Claude 2.1.358 lowercase-footer exit picker is recognised"
+}
+
 test_quoted_exit_picker_text_is_not_a_dialog() {
   local screen out rc sink enters
   screen=$(quoted_exit_picker_screen)
@@ -2022,6 +2037,7 @@ test_background_exit_picker_stays_pending_and_blocks_retry
 test_codex_hook_screens_hide_the_composer
 test_dialog_heading_and_footer_must_be_the_recorded_lines
 test_dialog_classification_without_a_sink
+test_claude_2_1_358_lowercase_footer_is_the_exit_picker
 test_quoted_exit_picker_text_is_not_a_dialog
 test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive

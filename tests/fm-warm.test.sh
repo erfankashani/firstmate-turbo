@@ -245,6 +245,15 @@ wait
 assert_equals 1 "$(exits "$dir")" "an expired cache does not keep the large session"
 pass "the round trigger does not depend on the cache"
 
+dir=$(on round-bg 'done: report ready' 200000 60)
+: > "$dir/fake/exit-picker"
+answers_note "$dir" BG-NOTE
+out=$(send_now "$dir" fm-send.sh t1 'new changes') || fail "round with a background command failed: $out"
+wait
+[ ! -e "$dir/fake/picker-open" ] || fail "the background-task picker was left open"
+assert_grep 'BG-NOTE' "$dir/home/data/t1/brief.md" "the fresh one starts from the note"
+pass "a session with a running background command is still closed for the round"
+
 # --- rounds that keep their session ---
 for case_name in small busy; do
   case "$case_name" in

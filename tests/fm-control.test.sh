@@ -142,6 +142,10 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/keys"
       printf '%s %s\n' "$(perl -MTime::HiRes=time -e 'printf "%.3f", time')" "$payload" >> "$D/key-times"
       if [ "$payload" = Escape ] && [ -x "$D/on-escape" ]; then "$D/on-escape"; fi
+      if [ "$payload" = Enter ] && [ -f "$D/stop-at-enter" ] \
+         && [ "$(grep -cx Enter "$D/keys")" -ge "$(cat "$D/stop-at-enter")" ]; then
+        printf 'zsh' > "$D/command"
+      fi
       if [ "$payload" = Escape ] && [ -f "$D/devin" ]; then
         case "$(cat "$D/devin")" in
           running) printf armed > "$D/devin" ;;
@@ -1208,6 +1212,54 @@ test_exit_names_a_picker_that_renders_after_the_submit() {
   pass "fm-control exit: a picker that renders after the submit returned is named when the stop wait times out"
 }
 
+# Claude 2.1.358 renders the picker footer in lowercase. --stop-tasks answers
+# the picker the exit command opened (the submitting Enter plus one confirming
+# Enter), and an earlier exit's open picker without typing /exit again.
+test_exit_stop_tasks_confirms_the_picker_the_exit_opened() {
+  local dir out rc enters
+  dir=$(new_case stop-tasks-opened)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  exit_picker_screen | sed 's/^Enter to confirm · Esc to cancel$/enter to confirm · esc to cancel/' > "$dir/fake/after-enter"
+  printf '2' > "$dir/fake/stop-at-enter"
+  out=$(env FM_FAKE_NEVER_DIES=1 PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" \
+    FM_FAKE_DIR="$dir/fake" FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.5 \
+    "$CONTROL" t1 exit --stop-tasks 2>&1); rc=$?
+  expect_code 0 "$rc" "--stop-tasks should confirm the picker"$'\n'"$out"
+  assert_contains "$out" "stopped t1" "the exit should report stopped"
+  enters=$(grep -c '^Enter$' "$dir/fake/keys" || true)
+  [ "$enters" -eq 2 ] || fail "the submitting Enter plus one confirming Enter expected, got $enters"
+  pass "fm-control exit --stop-tasks: confirms the background-task picker the exit command opened"
+}
+
+test_exit_stop_tasks_confirms_an_already_open_picker() {
+  local dir out rc enters
+  dir=$(new_case stop-tasks-open)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  exit_picker_screen > "$dir/fake/pane"
+  printf '1' > "$dir/fake/stop-at-enter"
+  out=$(env FM_FAKE_NEVER_DIES=1 PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" \
+    FM_FAKE_DIR="$dir/fake" FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.5 \
+    "$CONTROL" t1 exit --stop-tasks 2>&1); rc=$?
+  expect_code 0 "$rc" "--stop-tasks should confirm an open picker"$'\n'"$out"
+  [ ! -s "$dir/fake/literal" ] || fail "an open picker must not be typed into"
+  enters=$(grep -c '^Enter$' "$dir/fake/keys" || true)
+  [ "$enters" -eq 1 ] || fail "exactly one confirming Enter expected, got $enters"
+  pass "fm-control exit --stop-tasks: an already-open picker is confirmed without typing"
+}
+
+test_stop_tasks_is_refused_for_other_verbs() {
+  local dir out rc
+  dir=$(new_case stop-tasks-verb)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  out=$(run_control "$dir" t1 interrupt --stop-tasks); rc=$?
+  expect_code 1 "$rc" "--stop-tasks applies to exit and relaunch only"$'\n'"$out"
+  assert_contains "$out" "--stop-tasks applies to 'exit' and 'relaunch' only" "the refusal should say so"
+  pass "fm-control: --stop-tasks is refused on other verbs"
+}
+
 test_idle_agent_is_not_interrupted() {
   local dir out rc gen
   dir=$(new_case idle)
@@ -1547,6 +1599,9 @@ test_idle_agent_is_not_interrupted
 test_exit_drops_meta_busy_gen_with_the_sidecar
 test_exit_refuses_an_open_background_picker
 test_exit_refuses_the_confirming_enter
+test_exit_stop_tasks_confirms_the_picker_the_exit_opened
+test_exit_stop_tasks_confirms_an_already_open_picker
+test_stop_tasks_is_refused_for_other_verbs
 test_exit_names_a_picker_that_renders_after_the_submit
 test_interrupt_without_acknowledgement_preserves_busy_state
 test_muse_interrupt_confirms_adapter_acknowledgement

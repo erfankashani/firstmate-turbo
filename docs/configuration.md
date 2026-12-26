@@ -2007,6 +2007,7 @@ The next `bin/fm-send.sh` to that task id starts a fresh session from the brief 
 A round that triggers the close waits for the note first, up to five minutes, then goes to the fresh session; a worker that writes no note keeps its session and takes the round.
 Only deliveries through `bin/fm-send.sh` count, so typing in the worker's own session never closes it.
 A worker that is busy or paused, a lane inside its review pipeline, and a key or slash command are left alone.
+A session that still has a background command running is closed too: the close confirms Claude's "Exit and stop tasks" picker, which ends that command with the session.
 
 The file may be empty, or hold these `key=value` lines.
 A number that is not a whole number reads as its default.
