@@ -86,7 +86,10 @@
 #
 # A task whose session the warm window ended (bin/fm-warm.sh) is relaunched
 # fresh from its handoff note before the text is delivered; --key and an
-# explicit backend target for such a task are refused.
+# explicit backend target for such a task are refused. A text round for a large
+# idle Claude session first ends that session the same way (fm-warm.sh handoff),
+# so the round starts a fresh one; --key, slash commands, and typing in the
+# session itself never do.
 #
 # Stage-1 compatibility boundary: classification uses the original pre-marker
 # text, but secondmate marking still precedes every typed submission. Therefore
@@ -521,9 +524,25 @@ fi
 # Never type into a session the warm window ended: start a fresh one from its
 # handoff note, then run this same send again against it.
 fm_send_warm_resume() {
-  local id
+  local id before
   [ -n "$TARGET_META" ] && [ "$TARGET_BACKEND" != remote ] || return 0
   id=$(fm_send_id_from_meta "$TARGET_META")
+  # A new round (not --key, not a slash command) for a large idle Claude session
+  # first has its note written and its session ended, so it lands in a fresh one.
+  # Only unlocked: the handoff and the relaunch take the delivery lock themselves.
+  if [ -z "${INBOX_DELIVERY_LOCK:-}" ] && [ -n "$TARGET_SELECTOR" ] && [ "$TARGET_HARNESS" = claude ] \
+    && [ -f "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/warm-window" ]; then
+    case "${1:-}" in --key|/*) ;; *)
+      before=$(fm_warm_phase "$STATE" "$id")
+      fm_lease_guard_release
+      "$SCRIPT_DIR/fm-warm.sh" handoff "$id" || true
+      if [ "$(fm_warm_phase "$STATE" "$id")" != "$before" ]; then
+        exec "$SCRIPT_DIR/fm-send.sh" "${FM_SEND_ORIGINAL_ARGS[@]}"
+      fi
+      fm_lease_guard "$id" "steer (fm-send)"
+      ;;
+    esac
+  fi
   [ "$(fm_warm_phase "$STATE" "$id")" = ended ] || return 0
   if [ -z "$TARGET_SELECTOR" ] || [ "${1:-}" = --key ]; then
     echo "error: nothing sent: the session of task $id was ended by the warm window; send it text by task id to start a fresh one" >&2

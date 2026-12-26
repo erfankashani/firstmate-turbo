@@ -1784,6 +1784,10 @@ That watcher and away-daemon reporting is covered by fakes in `tests/fm-watch-tr
 No recorded screen was available for a model-downgrade confirmation, an MCP approval, or a Claude exit confirmation other than this picker, so those dialogs are not covered.
 Refusing an Enter that would confirm a dialog restores an existing safety path, so it is not gated behind a flag.
 
+Measured 2026-12-26 against Claude Code 2.1.358 in a pty: the picker keeps the same heading, rows, and order, but its footer is lowercase, `enter to confirm · esc to cancel`.
+The matcher accepts either case of the footer; before that, the lowercase footer was not recognised and `exit` ended as `exit=unconfirmed` instead of naming the picker.
+`exit --stop-tasks` confirms the recognised picker with one Enter; it is fake-pane tested, and the live screen above was measured by hand without driving a Herdr lifecycle.
+
 ### Prune and respawn
 
 The real label-collision reproduction is owned by:

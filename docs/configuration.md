@@ -1996,17 +1996,25 @@ The flag is inherited by secondmate homes.
 The optional local, gitignored `config/warm-window` file opts this home into closing large worker sessions before their context has to be paid for again.
 With the file absent, workers stay up as before.
 
-With it present, a worker still stays up and a follow-up reaches the same session.
-A Claude ship or scout is closed only when its context is over `note_context_tokens`, and either its prompt cache is about to expire or Claude usage is near its limit.
+With it present, a worker still stays up until a new round or a closing condition arrives.
+A Claude ship or scout whose context is over `note_context_tokens` is closed in any of three cases:
+- A new round is delivered to it through `bin/fm-send.sh`, such as a first-mate steer or one carrying a board answer, while it is idle after reporting `done:`, `needs-decision:`, `blocked:`, or `failed:`. The cache may be warm or expired.
+- Its prompt cache is about to expire while it is idle after such a report.
+- Claude usage is near its limit.
+
 It first writes its own handoff note to `data/<id>/handoff.md`; its task record, endpoint, and local copy stay.
 The next `bin/fm-send.sh` to that task id starts a fresh session from the brief plus that note, then delivers the text, so word that follow-up as direction for a worker that remembers nothing else.
+A round that triggers the close waits for the note first, up to five minutes, then goes to the fresh session; a worker that writes no note keeps its session and takes the round.
+Only deliveries through `bin/fm-send.sh` count, so typing in the worker's own session never closes it.
+A worker that is busy or paused, a lane inside its review pipeline, and a key or slash command are left alone.
+A session that still has a background command running is closed too: the close confirms Claude's "Exit and stop tasks" picker, which ends that command with the session.
 
 The file may be empty, or hold these `key=value` lines.
 A number that is not a whole number reads as its default.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `note_context_tokens` | `80000` | A session at or under this context size is never closed. |
+| `note_context_tokens` | `80000` | A session at or under this context size is never closed, and a session over it is closed when a new round arrives. |
 | `cache_minutes` | `55` | Time since the last request after which an idle worker that reported `done:`, `needs-decision:`, `blocked:`, or `failed:` is closed. |
 | `quota_percent` | `80` | The used share of Claude's five-hour or weekly window at which every live worker over the context threshold is closed. |
 | `note_words` | `1500` | Longest handoff note; the rest is cut. |

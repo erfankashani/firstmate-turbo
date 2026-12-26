@@ -673,7 +673,7 @@ cmd_park() {
   # stop still leaves the lane watched; the next tick settles it.
   record_write "$id" "pr=$pr" "head=$head" "parked_at=$parked_at" "slot_leased=$lease" "pending=1" \
     || die "refusing to park $id: its park record could not be written"
-  out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" exit 2>&1) || rc=$?
+  out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" exit --stop-tasks 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then
     die "refusing to park $id: the agent could not be stopped: $(printf '%s\n' "$out" | tail -1); the next tick settles its pending park record"
   fi

@@ -51,7 +51,7 @@ Each file lives in `config/`. `empty` means create an empty file (`touch`).
 | `compact-rules` | empty | [What the main session's compaction summary keeps](configuration.md#compaction-rules-configcompact-rules-configworker-compact-rules) |
 | `worker-compact-rules` | empty | Same, for worker sessions (same section) |
 | `short-memory` | empty | [Keeps the main session's history short](configuration.md#short-memory-configshort-memory) |
-| `warm-window` | empty | [Closes large worker sessions before context is re-paid](configuration.md#warm-window-configwarm-window) |
+| `warm-window` | empty | [Closes large worker sessions before context is re-paid, including when a new round arrives](configuration.md#warm-window-configwarm-window) |
 | `wait-no-turns` | empty | [Waiting workers spend no turns](configuration.md#waiting-worker-spends-no-turns-configwait-no-turns) |
 | `scripted-checks` | empty | [Scripts replace some no-mistakes worker turns](configuration.md#scripted-checks-configscripted-checks) |
 | `startup-memory-budget` | `7500` | [Startup memory allowance](configuration.md#startup-memory-budget-configstartup-memory-budget) |

@@ -32,6 +32,7 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/literal"
       case "$payload" in
         /exit|/quit)
+          if [ -f "$D/exit-picker" ]; then : > "$D/picker-open"; exit 0; fi
           printf 'zsh' > "$D/command"
           [ -z "${FM_FAKE_EXIT_TRANSPORT_FAIL_AFTER_STOP:-}" ] || exit 1
           ;;
@@ -42,6 +43,12 @@ case "${1:-}" in
       esac
     else
       printf '%s\n' "$payload" >> "$D/keys"
+      # exit-picker: Claude's background-task picker opens on /exit and the
+      # second Enter (the confirming one) ends the session.
+      if [ "$payload" = Enter ] && [ -f "$D/picker-open" ]; then
+        if [ -f "$D/picker-confirm" ]; then printf 'zsh' > "$D/command"; rm -f "$D/picker-open"; fi
+        : > "$D/picker-confirm"
+      fi
       case "$payload" in
         'export GOTMPDIR='*)
           if [ -n "${FM_FAKE_TRACE_PREPARE:-}" ]; then
@@ -71,6 +78,12 @@ case "${1:-}" in
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
     [ -z "${FM_FAKE_COMPOSER_READ_FAIL:-}" ] || exit 1
+    if [ -f "$D/picker-open" ]; then
+      printf '%s\n' 'Background work is running' 'The following will stop when you exit:' \
+        'shell · Sleep 600 seconds in background' '❯ 1. Exit and stop tasks' \
+        '  2. Move to background and exit' '  3. Stay' 'enter to confirm · esc to cancel'
+      exit 0
+    fi
     if [ -s "$D/composer" ]; then
       printf '╭────╮\n│ %s  │\n╰────╯\n' "$(cat "$D/composer")"
     else

@@ -7,20 +7,31 @@
 #
 # Usage:
 #   fm-warm.sh tick                run by bin/fm-watch.sh, detached, every poll
+#   fm-warm.sh handoff <task-id>   run by bin/fm-send.sh before it delivers a
+#                                  round to a large idle session: waits for the
+#                                  note and ends the session
 #   fm-warm.sh resume <task-id>    run by bin/fm-send.sh before it steers a
 #                                  task whose session the warm window ended
 #
 # docs/configuration.md "Warm window" owns config/warm-window and its settings.
 #
 # THE RULE. A Claude worker is asked for its note only when the last request in
-# its transcript holds more than note_context_tokens, its prompt cache is still
-# warm (under FM_WARM_CACHE_TTL, 3600, since that request), and either
-#   - cache_minutes have passed since that request while it is idle and its
-#     newest status is done, needs-decision, blocked, or failed (a working or
-#     paused one is left alone: ending it could kill a job it waits on), or
-#   - a five_hour or seven_day usage window reached quota_percent (any status).
+# its transcript holds more than note_context_tokens and
+#   - a new round is delivered to it through bin/fm-send.sh (a steer, including
+#     one carrying a board answer) while it is idle and its newest status is
+#     done, needs-decision, blocked, or failed: the note is awaited, the session
+#     ended, and the round goes to a fresh session, cache warm or not. Only
+#     fm-send deliveries count, so the captain typing in the worker's own session
+#     is never touched, and a busy worker with no new round is not closed; or
+#   - its prompt cache is still warm (under FM_WARM_CACHE_TTL, 3600, since that
+#     request) and either
+#       - cache_minutes have passed since that request while it is idle and its
+#         newest status is done, needs-decision, blocked, or failed (a working or
+#         paused one is left alone: ending it could kill a job it waits on), or
+#       - a five_hour or seven_day usage window reached quota_percent (any status).
 # Every other session stays up untouched, however long it sits. Nothing is ever
-# ended without a note the worker wrote, and no cold session is woken.
+# ended without a note the worker wrote, and the clock alone never wakes a cold
+# session.
 #
 # state/<id>.warm (key=value, bound to the task's spawn_gen) holds the phase:
 #   noting  the worker was asked, through a fire-and-forget inbox record, to
@@ -88,6 +99,7 @@ CACHE_SECS=${FM_WARM_CACHE_SECS:-$(( $(setting cache_minutes 55) * 60 ))}
 CACHE_TTL=${FM_WARM_CACHE_TTL:-3600}
 NOTE_SECS=${FM_WARM_NOTE_SECS:-300}
 QUOTA_SECS=${FM_WARM_QUOTA_SECS:-60}
+POLL_SECS=${FM_WARM_POLL_SECS:-2}
 # Closes the handoff section a resume adds to the brief, so the next one can
 # replace it.
 NOTE_END='<!-- end warm handoff -->'
@@ -196,7 +208,7 @@ cap_note() {  # <file>
   ' "$1" > "$1.tmp" && mv -f -- "$1.tmp" "$1"
 }
 
-request() {  # <id> <cache|quota> [<reset-epoch>]
+request() {  # <id> <cache|quota|send> [<reset-epoch>]
   local id=$1 reason=$2 resets=${3:-} note rec msg
   note="$DATA/$id/handoff.md"
   retire_note "$id" || return 1
@@ -222,6 +234,10 @@ end_session() {  # <id>
   # fm-send takes this lock before writing, so no steer can land mid-stop.
   lock=$(fm_task_inbox_delivery_lock_path "$STATE" "$id")
   fm_task_inbox_lock_acquire "$lock" || return 0
+  if [ "$(fm_warm_phase "$STATE" "$id")" != noting ]; then
+    fm_lock_release "$lock"
+    return 0
+  fi
   if new_steer "$id"; then
     withdraw "$id"
     rec_drop "$id"
@@ -232,7 +248,7 @@ end_session() {  # <id>
   old_log=$(transcript "$id") && printf 'Old transcript, read only if a detail is missing: %s\n' "$old_log" >> "$DATA/$id/handoff.md"
   withdraw "$id"
   [ "$(last_verb "$id")" != 'done' ] || mid=0
-  if out=$(fm_run_timed 180 "$SCRIPT_DIR/fm-control.sh" "$id" exit 2>&1); then
+  if out=$(fm_run_timed 180 "$SCRIPT_DIR/fm-control.sh" "$id" exit --stop-tasks 2>&1); then
     rec_write "$id" phase=ended "reason=$(rec_get "$id" reason)" "resets=$(rec_get "$id" resets)" "mid=$mid"
   else
     rec_write "$id" phase=failed "sig=$(activity "$id")"
@@ -300,6 +316,36 @@ step() {  # <id>
       [ "$(activity "$id")" = "$(rec_get "$id" sig)" ] || rec_drop "$id"
       ;;
   esac
+}
+
+# A round is about to be delivered to a large idle session: wait for its note
+# and end it, so the round goes to a fresh one. Leaves the session up (and says
+# so) when it cannot, and does nothing for a session a round must not close.
+handoff() {  # <id>
+  local id=$1 phase deadline=$(( $(date +%s) + NOTE_SECS ))
+  [ -f "$CONFIG/warm-window" ] && eligible "$id" && agent_alive "$id" || return 0
+  case "$(last_verb "$id")" in 'done'|needs-decision|blocked|failed) ;; *) return 0 ;; esac
+  phase=$(fm_warm_phase "$STATE" "$id")
+  case "$phase" in
+    '')
+      ! pending "$id" && agent_idle "$id" || return 0
+      context "$id" && [ "$CTX_TOKENS" -gt "$NOTE_TOKENS" ] || return 0
+      request "$id" send || return 0
+      ;;
+    noting) ;;
+    *) return 0 ;;
+  esac
+  while [ "$(fm_warm_phase "$STATE" "$id")" = noting ]; do
+    if [ -s "$DATA/$id/handoff.md" ] && { ! agent_alive "$id" || agent_idle "$id"; }; then
+      end_session "$id"
+    elif [ "$(date +%s)" -ge "$deadline" ]; then
+      withdraw "$id"
+      rec_write "$id" phase=failed "sig=$(activity "$id")"
+      report "$id wrote no handoff note in time; its session is left up"
+    fi
+    [ "$(fm_warm_phase "$STATE" "$id")" = noting ] || break
+    sleep "$POLL_SECS"
+  done
 }
 
 quota_unavailable() {  # <account> <why>
@@ -442,7 +488,8 @@ $NOTE_END") || return 1
 
 case "${1:-}" in
   tick) tick ;;
+  handoff) [ -n "${2:-}" ] || { echo "usage: fm-warm.sh handoff <task-id>" >&2; exit 2; }; handoff "$2" ;;
   resume) [ -n "${2:-}" ] || { echo "usage: fm-warm.sh resume <task-id>" >&2; exit 2; }; resume "$2" ;;
   -h|--help) sed -n '2,/^set -u$/s/^# \{0,1\}//p' "$0" ;;
-  *) echo "usage: fm-warm.sh tick | resume <task-id>" >&2; exit 2 ;;
+  *) echo "usage: fm-warm.sh tick | handoff <task-id> | resume <task-id>" >&2; exit 2 ;;
 esac

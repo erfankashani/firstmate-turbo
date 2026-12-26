@@ -3,10 +3,10 @@
 # lifecycle verbs addressed to an exact task id.
 #
 # Usage: fm-control.sh <task-id> interrupt
-#        fm-control.sh <task-id> exit
+#        fm-control.sh <task-id> exit [--stop-tasks]
 #        fm-control.sh <task-id> relaunch [--harness <name>] [--model <name>]
 #                                         [--effort <level>] [--account <entry>]
-#                                         (--note <text> | --note-file <path>)
+#                                         (--note <text> | --note-file <path>) [--stop-tasks]
 #
 # Why this exists, and how it differs from fm-send.sh. bin/fm-send.sh is the
 # DATA plane: conversational text for the agent to read, always routing-marked
@@ -56,7 +56,13 @@
 #              `already-stopped`, because the endpoint this verb normally
 #              preserves did not survive; a pane that turns out to be there and
 #              idle is the ordinary `already-stopped`; one whose agent is back
-#              takes the ordinary interrupt-then-exit path. A tmux `missing`
+#              takes the ordinary interrupt-then-exit path. Claude asks for
+#              confirmation when its session still has a background command
+#              running; plain `exit` refuses on that picker and never types
+#              into it. `--stop-tasks` (also accepted by `relaunch`) confirms
+#              its selected "Exit and stop tasks" row, ending those background
+#              commands with the session; automatic closers that already hold
+#              a handoff note (bin/fm-warm.sh, bin/fm-park.sh) pass it. A tmux `missing`
 #              always REFUSES: a task record carries no socket identity for its
 #              endpoint, so this verb cannot tell a destroyed window from one on
 #              a tmux server it cannot address, and it will not claim a stop it
@@ -284,6 +290,7 @@ EFFORT_SET=0
 ACCOUNT_SET=0
 NOTE=
 NOTE_SET=0
+STOP_TASKS=0
 control_want_value=
 for control_arg in "$@"; do
   if [ -n "$control_want_value" ]; then
@@ -314,6 +321,7 @@ for control_arg in "$@"; do
     --effort=*) NEW_EFFORT=${control_arg#--effort=}; EFFORT_SET=1 ;;
     --account) control_want_value=account ;;
     --account=*) NEW_ACCOUNT=${control_arg#--account=}; ACCOUNT_SET=1 ;;
+    --stop-tasks) STOP_TASKS=1 ;;
     --note) control_want_value=note ;;
     --note=*) NOTE=${control_arg#--note=}; NOTE_SET=1 ;;
     --note-file) control_want_value=note_file ;;
@@ -330,6 +338,9 @@ if [ -n "$control_want_value" ]; then
   die "--$control_want_value requires a value"
 fi
 
+if [ "$STOP_TASKS" = 1 ] && [ "$VERB" != exit ] && [ "$VERB" != relaunch ]; then
+  die "--stop-tasks applies to 'exit' and 'relaunch' only"
+fi
 if [ "$VERB" != relaunch ]; then
   [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$EFFORT_SET" = 0 ] && [ "$ACCOUNT_SET" = 0 ] && [ "$NOTE_SET" = 0 ] \
     || die "--harness, --model, --effort, --account, and --note apply to 'relaunch' only"
@@ -797,6 +808,15 @@ retire_busy_incarnation() {
   fi
 }
 
+# confirm_stop_tasks <dialog>: with --stop-tasks, answer Claude's background-task
+# exit picker by confirming its selected row ("Exit and stop tasks"); any other
+# dialog, or no flag, refuses as before. Returns 0 when Enter was sent.
+confirm_stop_tasks() {  # <dialog-name>
+  [ "$STOP_TASKS" = 1 ] && [ "$1" = 'Claude background-task exit picker' ] || return 1
+  fm_backend_send_key "$BACKEND" "$T" Enter "$LABEL" \
+    || die "the stop-tasks confirmation could not be sent to task $ID on $BACKEND"
+}
+
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
@@ -878,7 +898,10 @@ do_exit() {
   # rather than a function that subshell sourced.
   if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
     dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
-    refuse_blocking_prompt "$dialog"
+    # An earlier exit left the picker open: confirm it rather than type over it.
+    confirm_stop_tasks "$dialog" || refuse_blocking_prompt "$dialog"
+    finish_exit "$interrupt_result"
+    return
   fi
   case "$composer_state" in
     empty) ;;
@@ -922,11 +945,18 @@ do_exit() {
       if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
         dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
         if [ "$(agent_state)" != dead ]; then
-          refuse_blocking_prompt "$dialog"
+          confirm_stop_tasks "$dialog" || refuse_blocking_prompt "$dialog"
         fi
       fi
       ;;
   esac
+  finish_exit "$interrupt_result"
+}
+
+# finish_exit <interrupt-result>: wait for the agent to stop, confirming the
+# background-task picker under --stop-tasks, then retire the incarnation.
+finish_exit() {
+  local interrupt_result=$1 state dialog
   state=$(wait_agent_state "$EXIT_WAIT" dead) || {
     # A submit can return before any read sees the picker: a native busy
     # verdict needs no composer read, and a cleared composer can be read
@@ -934,9 +964,13 @@ do_exit() {
     : > "$FM_COMPOSER_DIALOG_SINK" || true
     fm_backend_composer_state "$BACKEND" "$T" "$LABEL" >/dev/null 2>&1 || true
     if [ -s "$FM_COMPOSER_DIALOG_SINK" ]; then
-      refuse_blocking_prompt "$(cat "$FM_COMPOSER_DIALOG_SINK")"
+      dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
+      confirm_stop_tasks "$dialog" || refuse_blocking_prompt "$dialog"
+      state=$(wait_agent_state "$EXIT_WAIT" dead) \
+        || die "exit-delivered $ID interrupt=$interrupt_result exit-command=delivered stop-tasks=confirmed agent-state=$state exit=unconfirmed; the agent did not stop within ${EXIT_WAIT}s"
+    else
+      die "exit-delivered $ID interrupt=$interrupt_result exit-command=delivered agent-state=$state exit=unconfirmed; the agent did not stop within ${EXIT_WAIT}s"
     fi
-    die "exit-delivered $ID interrupt=$interrupt_result exit-command=delivered agent-state=$state exit=unconfirmed; the agent did not stop within ${EXIT_WAIT}s"
   }
   # The incarnation is over: retire its busy wiring so no stale record or
   # orphaned generation survives the agent that produced it.

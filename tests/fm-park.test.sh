@@ -420,7 +420,7 @@ test_park_stops_agent_records_lane_and_leases_slot() {
   out=$(run_park "$w" park lane 2>&1) || rc=$?
   [ "$rc" = 0 ] || fail "park: exit $rc: $out"
   case "$out" in "parked lane: PR $GH_URL clean at ${head:0:12}; agent stopped") ;; *) fail "park: output $out" ;; esac
-  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "park: expected exactly one control exit, got $(cat "$w/control.log")"
+  [ "$(cat "$w/control.log")" = "lane exit --stop-tasks" ] || fail "park: expected exactly one control exit, got $(cat "$w/control.log")"
   grep -qx "lease 3 --lease-holder lane --root $w/root" "$w/treehouse.log" || fail "park: slot was not durably leased: $(cat "$w/treehouse.log" 2>/dev/null)"
   grep -qx "head=$head" "$w/state/lane.review-park" || fail "park: record lacks the parked head"
   grep -qx "slot_leased=yes" "$w/state/lane.review-park" || fail "park: record does not note the lease"
@@ -785,14 +785,14 @@ test_park_still_parks_a_done_pr_lane_and_a_paused_review_wait() {
   printf 'done [at=1]: PR %s\n' "$GH_URL" > "$w/state/lane.status"
   out=$(run_park "$w" park lane 2>&1) || rc=$?
   [ "$rc" = 0 ] || fail "done PR: exit $rc: $out"
-  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "done PR lane was not stopped: $(cat "$w/control.log" 2>/dev/null)"
+  [ "$(cat "$w/control.log")" = "lane exit --stop-tasks" ] || fail "done PR lane was not stopped: $(cat "$w/control.log" 2>/dev/null)"
   w=$(make_world park-paused-review "$GH_URL")
   gh_fixture "$w/gh.1.json"
   printf 'state: paused · source: status-log · awaiting review\n' > "$w/crew-state"
   printf 'paused [at=1]: PR %s awaits review\n' "$GH_URL" > "$w/state/lane.status"
   rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
   [ "$rc" = 0 ] || fail "paused review wait: exit $rc: $out"
-  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "paused review wait was not stopped"
+  [ "$(cat "$w/control.log")" = "lane exit --stop-tasks" ] || fail "paused review wait was not stopped"
   pass "park still stops a done PR lane and an untagged paused review wait"
 }
 
