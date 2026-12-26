@@ -4608,10 +4608,6 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   fi
   # Use the existing launch-brief overlay for every worker kind, including
   # pre-scope briefs and relaunches. Charters never enter this worker path.
-  # The captain-facing summary starts as a stub so every dispatched task has one to fill in.
-  if [ "$RELAUNCH" -eq 0 ] && [ ! -e "$DATA/$ID/summary.md" ]; then
-    printf '# %s\n\n## What\n\n## Approach given to the worker\n\n## Why\n\n## Who and where\n' "$ID" > "$DATA/$ID/summary.md"
-  fi
   SOURCE_BRIEF=$BRIEF
   BRIEF="$DATA/$ID/launch-brief.md"
   BRIEF_TMP="$DATA/$ID/.launch-brief.md.${BASHPID:-$$}"
