@@ -202,13 +202,82 @@ pass "a silent worker is left up"
 # --- a follow-up while the note is being written ---
 dir=$(on late 'done: report ready' 200000 3400)
 tick "$dir" >/dev/null
+write_note "$dir" 'LATE-NOTE'
 run "$dir" fm-send.sh t1 'one more thing' >/dev/null || fail "steer during the close failed"
-write_note "$dir" 'note'
-tick "$dir" >/dev/null
-assert_equals 0 "$(exits "$dir")" "the same session takes the follow-up"
-assert_absent "$dir/home/state/t1.inbox/001.msg" "the note request is withdrawn"
-assert_present "$dir/home/state/t1.inbox/002.msg" "the follow-up is kept"
-pass "a follow-up cancels the close"
+assert_equals 1 "$(exits "$dir")" "the note in hand, the follow-up closes the session first"
+assert_grep 'LATE-NOTE' "$dir/home/data/t1/brief.md" "and starts a fresh one from it"
+assert_contains "$(cat "$dir/home/state/t1.inbox"/*.msg)" 'one more thing' "which takes the follow-up"
+pass "a follow-up during the note hands the round to a fresh session"
+
+# --- a new round for a large idle session ---
+# answers_note <case-dir>: plays the worker, writing its note once asked.
+answers_note() {
+  (
+    until grep -qs 'write your handoff note' "$1"/home/state/t1.inbox/*.msg; do sleep 0.05; done
+    write_note "$1" "$2"
+  ) &
+}
+send_now() { FM_WARM_POLL_SECS=0.05 run "$@"; }
+
+dir=$(on round 'done: report ready' 200000 60)
+answers_note "$dir" ROUND-NOTE
+out=$(send_now "$dir" fm-send.sh t1 'new changes') || fail "round failed: $out"
+wait
+assert_equals 1 "$(requests "$dir")" "a warm cache does not spare a large session: it is asked"
+assert_equals 1 "$(exits "$dir")" "its session is closed"
+assert_grep 'ROUND-NOTE' "$dir/home/data/t1/brief.md" "the fresh one starts from the note"
+assert_contains "$(cat "$dir/home/state/t1.inbox"/*.msg)" 'new changes' "and gets the round"
+pass "a steer for a large idle worker is delivered to a fresh session"
+
+dir=$(on board 'needs-decision [key=way]: which way' 200000 60)
+answers_note "$dir" BOARD-NOTE
+out=$(send_now "$dir" fm-send.sh t1 --resolve-key way 'go left') || fail "board answer failed: $out"
+wait
+assert_equals 1 "$(exits "$dir")" "a board answer closes the large session too"
+assert_grep 'BOARD-NOTE' "$dir/home/data/t1/brief.md" "the answer starts a fresh session"
+assert_grep 'resolved [key=way]' "$dir/home/state/t1.status" "and closes the question"
+pass "an answer carried by a steer is delivered to a fresh session"
+
+dir=$(on round-cold 'done: report ready' 200000 7200)
+answers_note "$dir" COLD-NOTE
+out=$(send_now "$dir" fm-send.sh t1 'new changes') || fail "cold round failed: $out"
+wait
+assert_equals 1 "$(exits "$dir")" "an expired cache does not keep the large session"
+pass "the round trigger does not depend on the cache"
+
+# --- rounds that keep their session ---
+for case_name in small busy; do
+  case "$case_name" in
+    small) dir=$(on keep-small 'done: report ready' 80000 60) ;;
+    busy) dir=$(on keep-busy 'working: tests running' 200000 60) ;;
+  esac
+  out=$(send_now "$dir" fm-send.sh t1 'new changes') || fail "$case_name steer failed: $out"
+  assert_equals 0 "$(requests "$dir")" "$case_name: no note is asked for"
+  assert_equals 0 "$(exits "$dir")" "$case_name: the session is kept"
+  assert_contains "$(cat "$dir/home/state/t1.inbox"/*.msg)" 'new changes' "$case_name: the round lands in it"
+done
+pass "a small session, or a worker mid-job, keeps its session for a round"
+
+dir=$(on keep-key 'done: report ready' 200000 60)
+send_now "$dir" fm-send.sh t1 --key Escape >/dev/null || fail "key failed"
+send_now "$dir" fm-send.sh t1 '/status' >/dev/null || fail "slash command failed"
+assert_equals 0 "$(requests "$dir")" "a key or a slash command is no round"
+assert_equals 0 "$(exits "$dir")" "and ends nothing"
+pass "keys and slash commands never end a session"
+
+dir=$(on keep-review 'done: report ready' 200000 60)
+: > "$dir/home/state/t1.review-park"
+send_now "$dir" fm-send.sh t1 'review feedback' >/dev/null
+assert_equals 0 "$(requests "$dir")" "a lane in its review pipeline is not asked"
+assert_equals 0 "$(exits "$dir")" "and keeps its session"
+pass "a worker inside its review pipeline keeps its session"
+
+dir=$(on keep-silent 'done: report ready' 200000 60)
+out=$(FM_WARM_NOTE_SECS=0 send_now "$dir" fm-send.sh t1 'new changes') || fail "silent worker blocked the round: $out"
+assert_equals 0 "$(exits "$dir")" "no note, no close"
+assert_contains "$(cat "$dir/home/state/t1.inbox"/*.msg)" 'new changes' "the round still lands in the live session"
+assert_grep 'wrote no handoff note' "$dir/home/state/.warm-report" "firstmate is told"
+pass "a worker that writes no note takes the round in its own session"
 
 # --- quota threshold ---
 dir=$(on quota 'working: halfway')
