@@ -453,6 +453,7 @@ $description
 ## Firstmate spec
 Verify projected workspace behavior for $id.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
 }
 
 spawn_task() {  # <id> <home> <project> [extra fm-spawn args...]; SPAWN_DEADLINE_SECONDS bounds the run

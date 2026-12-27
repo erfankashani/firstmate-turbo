@@ -654,6 +654,7 @@ Reproduce it first.
 You are in a disposable git worktree of proj, at a detached HEAD on a clean copy of its base branch.
 Base branch: feature/hub
 EOF
+    printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
     out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-promote.sh" "$id" --mode "$mode" --yolo off 2>&1)
     status=$?
     if [ "$mode" = direct-PR ]; then

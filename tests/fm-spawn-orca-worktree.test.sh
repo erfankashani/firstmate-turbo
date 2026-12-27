@@ -178,6 +178,7 @@ Exercise an Orca-backed spawn for $id.
 ## Firstmate spec
 Confirm the launch enters the worktree Orca created for it.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
   fb=$(make_orca_fakebin "$case_dir")
 
   out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
@@ -215,6 +216,7 @@ Exercise the agy startup gate.
 ## Firstmate spec
 Launch agy on Orca.
 EOF
+    printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
     fb=$(make_orca_fakebin "$case_dir")
     printf '#!/bin/sh\nexit 0\n' > "$fb/agy"
     chmod +x "$fb/agy"
@@ -275,6 +277,7 @@ Exercise a relaunch attempt against a recorded Orca task.
 ## Firstmate spec
 Confirm the relaunch is refused before any worktree re-entry logic runs.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
   {
     echo "window=fm-$id"
     echo "endpoint_task_id=$id"
@@ -333,6 +336,7 @@ Verify the controlled Orca environment source.
 ## Firstmate spec
 Execute read-only environment checks.
 EOF
+    printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
     cat > "$case_dir/probe.sh" <<'EOF'
 #!/bin/sh
 launch_file=$(cat "$1")
@@ -475,6 +479,7 @@ Exercise a failed Orca spawn after launch delivery.
 ## Firstmate spec
 Confirm a slow pane still receives the staged launch file before the spawn fails later.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
   fb=$(make_orca_fakebin "$case_dir")
   printf '#!/bin/sh\necho "GH_TOKEN=synthetic-token"\n' > "$fb/tmux"
   cat > "$fb/tasks-axi" <<SH
@@ -523,6 +528,7 @@ Exercise an Orca pane that never runs the launch command.
 ## Firstmate spec
 Confirm the staged credential file is reclaimed.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
   fb=$(make_orca_fakebin "$case_dir")
   printf '#!/bin/sh\necho "GH_TOKEN=synthetic-token"\n' > "$fb/tmux"
   chmod +x "$fb/tmux"
@@ -565,6 +571,7 @@ Exercise an Orca pane that unlinks the launch file at the reclaim deadline.
 ## Firstmate spec
 Confirm the spawn treats the launch as consumed.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
   fb=$(make_orca_fakebin "$case_dir")
   real_rm=$(command -v rm)
   printf '#!/bin/sh\necho "GH_TOKEN=synthetic-token"\n' > "$fb/tmux"
@@ -616,6 +623,7 @@ Exercise an Orca pane that cannot remove the launch file.
 ## Firstmate spec
 Confirm the worker is refused and the terminal stays open.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
   fb=$(make_orca_fakebin "$case_dir")
   printf '#!/bin/sh\necho "GH_TOKEN=synthetic-token"\n' > "$fb/tmux"
   chmod +x "$fb/tmux"
@@ -664,6 +672,7 @@ Exercise an interrupted Orca spawn after launch delivery.
 ## Firstmate spec
 Confirm the staged credential file is reclaimed.
 EOF
+      printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
       fb=$(make_orca_fakebin "$case_dir")
       printf '#!/bin/sh\necho "GH_TOKEN=synthetic-interrupt-token"\n' > "$fb/tmux"
       chmod +x "$fb/tmux"
@@ -749,6 +758,7 @@ Exercise an Orca spawn interrupted before launch delivery.
 ## Firstmate spec
 Confirm the staged credential file is removed.
 EOF
+    printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
     fb=$(make_orca_fakebin "$case_dir")
     printf '#!/bin/sh\necho "GH_TOKEN=synthetic-interrupt-token"\n' > "$fb/tmux"
     cat > "$fb/sleep" <<SH
@@ -847,6 +857,7 @@ Exercise an Orca allowlist without a configured source.
 ## Firstmate spec
 Confirm the spawn reports where allowlisted values come from.
 EOF
+    printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
     fb=$(make_orca_fakebin "$case_dir")
     out=$(FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$case_dir/user-home" \
       FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \

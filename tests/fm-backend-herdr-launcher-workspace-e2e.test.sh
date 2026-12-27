@@ -196,6 +196,7 @@ Exercise Herdr launcher placement for $2.
 ## Firstmate spec
 Verify the worker is placed in the correct workspace.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$1")/summary.md"
 }
 
 for id in uniqA uniqB dupC dupD staleF smE presU presD; do

@@ -41,6 +41,7 @@ Exercise project capacity admission.
 # Definition of done
 Delivery contract: mode=no-mistakes
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$1/data/$2/brief.md")/summary.md"
 }
 
 # A Firstmate home with its own backlog (when tasks-axi is installed) and a

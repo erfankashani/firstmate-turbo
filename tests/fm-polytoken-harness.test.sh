@@ -795,6 +795,7 @@ Exercise Polytoken dispatch.
 ## Firstmate spec
 Verify launch and delivery behavior.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
   printf 'polytoken\n' > "$home/config/crew-harness"
   printf 'version: 4\nproviders:\n  zai:\n    auth:\n      type: static_key\n      key: k\nmodels:\n  zai/glm-5.3-flash:\n    enabled: true\ndefault_permission_matcher: standard\n' \
     > "$home/.config/polytoken/config.yaml"

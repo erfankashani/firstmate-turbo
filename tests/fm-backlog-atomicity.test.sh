@@ -92,6 +92,7 @@ Verify the atomic backlog transition.
 # Definition of done
 Delivery contract: mode=no-mistakes
 EOF
+    printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
   done
 
   cat > "$fakebin/tmux" <<'SH'

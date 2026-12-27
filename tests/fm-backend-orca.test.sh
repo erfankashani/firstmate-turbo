@@ -25,6 +25,7 @@ Exercise Orca dispatch.
 ## Firstmate spec
 Verify the Orca lifecycle behavior under test.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$data/$id/brief.md")/summary.md"
 }
 
 make_orca_fakebin() {  # <dir> -> echoes fakebin dir

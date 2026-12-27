@@ -64,6 +64,7 @@ Exercise backend dispatch for $2.
 ## Firstmate spec
 Verify backend selection without changing task intent.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$1")/summary.md"
 }
 
 # fm_backend_detect's cmux fallback (bundle id + process ancestry,

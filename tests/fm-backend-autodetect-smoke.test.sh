@@ -104,6 +104,7 @@ Exercise Herdr backend auto-detection.
 ## Firstmate spec
 Verify the real spawn path selects Herdr.
 EOF
+printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$DATA/$ID/brief.md")/summary.md"
 
 PROJ="$TMP_ROOT/scratch-project"
 mkdir -p "$PROJ"

@@ -861,6 +861,31 @@ if [ -n "${FM_DATA_OVERRIDE:-}" ]; then
 fi
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+
+FM_SUMMARY_SECTIONS=("## What" "## Approach given to the worker" "## Why" "## Who and where")
+
+fm_summary_write_stub() {
+  mkdir -p "$(dirname "$1")"
+  printf '# %s\n\n## What\n\n## Approach given to the worker\n\n## Why\n\n## Who and where\n' "$2" > "$1"
+}
+
+# Prints one line per problem (empty output means the summary is complete).
+fm_summary_problems() {
+  local file=$1 id=$2 title heading body
+  if [ ! -e "$file" ]; then
+    echo "Problem: the file does not exist (a stub was just written for you to fill in)."
+    return
+  fi
+  title=$(sed -n '1s/^# *//p' "$file" | tr -d '[:space:]')
+  if [ -z "$title" ] || [ "$title" = "$(printf '%s' "$id" | tr -d '[:space:]')" ]; then
+    echo "Problem: the first line must be '# <short human title>' and not empty or the bare task id."
+  fi
+  for heading in "${FM_SUMMARY_SECTIONS[@]}"; do
+    body=$(awk -v h="$heading" '$0==h{on=1;next} /^## /{on=0} on' "$file" | tr -d '[:space:]')
+    [ -n "$body" ] || echo "Problem: section '$heading' is missing or empty."
+  done
+}
+
 PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck source=bin/fm-config-inherit-lib.sh
@@ -4605,6 +4630,25 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
   elif fm_brief_base_branches "$BRIEF" >/dev/null; then
     echo "error: $BRIEF records a Base branch line but the spawn has no --base-branch; pass the brief's base with --base-branch or re-scaffold the brief without one" >&2
     exit 1
+  fi
+  # The captain-facing summary is read onto the Orbit card, so a new dispatch
+  # refuses until it has a real title and all four sections are filled.
+  if [ "$RELAUNCH" -eq 0 ]; then
+    SUMMARY_FILE="$DATA/$ID/summary.md"
+    SUMMARY_PROBLEMS=$(fm_summary_problems "$SUMMARY_FILE" "$ID")
+    if [ -n "$SUMMARY_PROBLEMS" ]; then
+      [ -e "$SUMMARY_FILE" ] || fm_summary_write_stub "$SUMMARY_FILE" "$ID"
+      {
+        echo "error: refusing to spawn $ID: the captain-facing summary is not filled in."
+        echo "File: $SUMMARY_FILE"
+        printf '%s\n' "$SUMMARY_PROBLEMS"
+        echo "Required shape (plain language for the captain, read as-is on the Orbit card):"
+        echo "  # <short human title, not the bare task id>"
+        printf '  %s\n' "${FM_SUMMARY_SECTIONS[@]}"
+        echo "Write real content under every heading, then rerun the same spawn command; nothing was launched and the backlog item is unchanged."
+      } >&2
+      exit 1
+    fi
   fi
   # Use the existing launch-brief overlay for every worker kind, including
   # pre-scope briefs and relaunches. Charters never enter this worker path.
