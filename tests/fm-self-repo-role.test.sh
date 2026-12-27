@@ -583,6 +583,7 @@ write_ship_brief() {  # <home> <id> [<contract-extras>]
 }
 
 run_spawn() {  # <home> <spawn-args...>
+  [ ! -d "$1/data/$2" ] || [ -e "$1/data/$2/summary.md" ] || fm_test_spawn_summary "$1" "$2"
   local home=$1
   shift
   FM_ROOT_OVERRIDE='' FM_HOME="$home" \

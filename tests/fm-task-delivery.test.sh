@@ -62,6 +62,7 @@ fill_brief_subsections() {  # <file> <intent> <spec>
 }
 
 run_spawn() {  # <home> <fakebin> <spawn-args...>
+  [ ! -d "$1/data/$3" ] || [ -e "$1/data/$3/summary.md" ] || printf "# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n" > "$1/data/$3/summary.md"
   local home=$1 fakebin=$2
   shift 2
   FM_ROOT_OVERRIDE='' FM_HOME="$home" \
