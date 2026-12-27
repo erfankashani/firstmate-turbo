@@ -799,6 +799,7 @@ Exercise Antigravity dispatch.
 ## Firstmate spec
 Verify launch and delivery behavior.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
   printf 'agy\n' > "$home/config/crew-harness"
   mkdir -p "$home/.gemini/antigravity-cli"
   printf '%s\n' '{"model":"Gemini 3.8 Flash (High)","trustedWorkspaces":["/home/someone/elsewhere"]}' \

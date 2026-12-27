@@ -90,6 +90,7 @@ Exercise Herdr lifecycle control safely.
 ## Firstmate spec
 Keep the isolated endpoint and worktree intact.
 EOF
+printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$HOME_DIR/data/hsmoke/brief.md")/summary.md"
 
 # A real git worktree so the control plane's checkpoint has a real local copy.
 PROJ="$SCRATCH/proj"

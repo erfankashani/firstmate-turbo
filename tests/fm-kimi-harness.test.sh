@@ -278,6 +278,7 @@ Exercise Kimi dispatch.
 ## Firstmate spec
 Verify launch and delivery behavior.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
   printf 'kimi\n' > "$home/config/crew-harness"
   fm_git_worktree "$proj" "$wt" "wt-$name"
   touch "$home/state/.last-watcher-beat"

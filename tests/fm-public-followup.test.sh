@@ -41,6 +41,7 @@ Promote the selected scout.
 ## Firstmate spec
 Verify promotion preserves the behavior under test.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$home/data/$id/brief.md")/summary.md"
 }
 
 # The remote-route cases drive the real remote job worker, which outlives the

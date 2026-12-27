@@ -394,6 +394,14 @@ $intent
 ## Firstmate spec
 Exercise the spawn behavior under test.
 EOF
+  fm_test_spawn_summary "$home" "$id"
+}
+
+# fm_test_spawn_summary <home> <id> - a filled captain-facing summary, which a new spawn requires.
+fm_test_spawn_summary() {
+  local home=$1 id=$2
+  mkdir -p "$home/data/$id"
+  printf '# Test task %s\n\n## What\nA test change.\n\n## Approach given to the worker\nExercise it.\n\n## Why\nCoverage.\n\n## Who and where\nA test worker.\n' "$id" > "$home/data/$id/summary.md"
 }
 
 # fm_test_make_spawn_fakebin <dir> [extra-exit0-tool...]
@@ -433,6 +441,8 @@ fm_test_run_spawn() {
   # A test that needs the set case opts in through FM_TEST_CLAUDE_CONFIG_DIR.
   local spawn_home=$home/user-home
   mkdir -p "$spawn_home"
+  # A new ship or scout spawn needs a filled summary; FM_TEST_NO_SUMMARY=1 opts out.
+  [ -n "${FM_TEST_NO_SUMMARY:-}" ] || [ -e "$home/data/${1:-}/summary.md" ] || [ -z "${1:-}" ] || case $1 in -*) ;; *) fm_test_spawn_summary "$home" "$1" ;; esac
   FM_ROOT_OVERRIDE='' FM_HOME="$home" HOME="$spawn_home" \
     CLAUDE_CONFIG_DIR="${FM_TEST_CLAUDE_CONFIG_DIR:-}" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \

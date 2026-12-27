@@ -50,6 +50,7 @@ Exercise the external review spawn path.
 Delivery contract: mode=direct-PR forge=external
 Ship branch: fm/$id
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$HOME_DIR/data/$id/brief.md")/summary.md"
 }
 
 run_spawn() {  # <id> <args...>

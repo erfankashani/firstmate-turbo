@@ -62,6 +62,7 @@ Exercise the fleet ledger for $TASK.
 ## Firstmate spec
 Nothing to build.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$HOME_DIR/data/$TASK/brief.md")/summary.md"
   FAKEBIN=$(make_fakebin "$dir")
 }
 

@@ -21,6 +21,7 @@ Exercise trace propagation for $2.
 ## Firstmate spec
 Verify the spawned process receives the expected trace context.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$1")/summary.md"
 }
 
 # Fake tmux: answers the pane-path query and logs every literal `send-keys -l`

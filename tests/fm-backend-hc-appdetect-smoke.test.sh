@@ -114,6 +114,7 @@ Exercise Herdr.app backend auto-detection for $1.
 ## Firstmate spec
 Verify the real spawn path selects hc.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$DATA/$1/brief.md")/summary.md"
 }
 
 # The scrubbed marker surface every spawn shares: nothing ambient may leak a

@@ -159,6 +159,7 @@ Exercise T3 dispatch.
 ## Firstmate spec
 Verify the T3 lifecycle behavior under test.
 EOF
+  printf '# Test task\n\n## What\nx\n\n## Approach given to the worker\nx\n\n## Why\nx\n\n## Who and where\nx\n' > "$(dirname "$1/$2/brief.md")/summary.md"
 }
 
 t3_log_line_of() {  # <js predicate over r> -> 1-based line number of the first match

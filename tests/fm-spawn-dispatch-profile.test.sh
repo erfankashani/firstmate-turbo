@@ -890,7 +890,6 @@ test_coding_ship_on_opus_needs_a_reason() {
   status=$?
   expect_code 0 "$status" "a coding ship on Opus with a reason should spawn"
   assert_grep 'dispatch_override=needs deep cross-file reasoning' "$HOME_DIR/state/$id.meta" "the reason was not recorded"
-  [ ! -e "$HOME_DIR/data/$id/summary.md" ] || fail "spawn wrote a summary.md stub; firstmate authors it at dispatch"
   pass "a coding ship on Opus needs a recorded one-line reason"
 }
 
